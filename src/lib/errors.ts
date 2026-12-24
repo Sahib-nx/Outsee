@@ -32,6 +32,15 @@ const SAFE_BUSINESS_MESSAGES = [
   "Invitations may only grant admin or member roles",
   "Group name must be between 2 and 80 characters",
   "Enter a valid email address",
+  "Only the group owner can split the total.",
+  "Total or members changed. Ask the group owner to split again before settling.",
+  "Only the member who added this expense can edit it.",
+  "Only self-paid expenses can be edited here.",
+  "Total changed. Split the latest total.",
+  "Add at least one expense before splitting.",
+  "Shares must add up exactly to the total.",
+  "Receipt path must belong to this outing.",
+  "Both payer and recipient must be current members of this outing.",
 ];
 
 /**

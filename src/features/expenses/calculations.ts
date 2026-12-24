@@ -16,6 +16,19 @@ export interface ExpenseShareEntry {
   isIncluded: boolean;
 }
 
+export interface SplitShareEntry {
+  userId: string;
+  shareAmountMinor: number;
+}
+
+export interface SavedExpenseSplit {
+  totalMinor: number;
+  memberCount: number;
+  shares: SplitShareEntry[];
+  splitAt: string;
+  splitBy: string | null;
+}
+
 export interface ExpenseRecordForCalc {
   id: string;
   amountMinor: number;
@@ -193,13 +206,36 @@ export function validateCustomSplit(
 }
 
 /**
+ * A saved split becomes outdated when the live expense total or the current
+ * group member set no longer matches the snapshot captured at split time.
+ */
+export function isSavedSplitOutdated(
+  split: Pick<SavedExpenseSplit, "totalMinor" | "memberCount" | "shares"> | null | undefined,
+  currentTotalMinor: number,
+  currentMemberIds: string[],
+): boolean {
+  if (!split) return false;
+  if (split.totalMinor !== currentTotalMinor) return true;
+
+  const splitIds = Array.from(new Set(split.shares.map((s) => s.userId))).sort();
+  const memberIds = Array.from(new Set(currentMemberIds)).sort();
+  if (split.memberCount !== memberIds.length || splitIds.length !== memberIds.length) {
+    return true;
+  }
+  return splitIds.some((id, index) => id !== memberIds[index]);
+}
+
+/**
  * Compute per-member totals, net balances, and minimal greedy settlements.
  * Tie-breaking is deterministic by userId for stable UI rendering and testing.
+ * When a saved split exists, its shares replace per-expense shares so desktop
+ * and mobile always display identical amounts.
  */
 export function calculateOutingBalances(params: {
   memberIds: string[];
   expenses: ExpenseRecordForCalc[];
   settlements?: SettlementRecordForCalc[];
+  splitShares?: SplitShareEntry[] | null;
 }): OutingBalanceSummary {
   const map = new Map<
     string,
@@ -217,16 +253,25 @@ export function calculateOutingBalances(params: {
 
   for (const id of params.memberIds) ensure(id);
 
+  const useSavedSplit = Array.isArray(params.splitShares);
   let totalExpensesMinor = 0;
   for (const expense of params.expenses) {
     totalExpensesMinor += expense.amountMinor;
     for (const payer of expense.payers) {
       ensure(payer.userId).paidMinor += payer.amountMinor;
     }
-    for (const share of expense.shares) {
-      if (share.isIncluded || share.shareAmountMinor > 0) {
-        ensure(share.userId).shareMinor += share.shareAmountMinor;
+    if (!useSavedSplit) {
+      for (const share of expense.shares) {
+        if (share.isIncluded || share.shareAmountMinor > 0) {
+          ensure(share.userId).shareMinor += share.shareAmountMinor;
+        }
       }
+    }
+  }
+
+  if (useSavedSplit) {
+    for (const share of params.splitShares ?? []) {
+      ensure(share.userId).shareMinor += share.shareAmountMinor;
     }
   }
 

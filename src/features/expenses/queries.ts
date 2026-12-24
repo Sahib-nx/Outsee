@@ -1,7 +1,15 @@
 import {
   calculateOutingBalances,
+  isSavedSplitOutdated,
   type OutingBalanceSummary,
+  type SavedExpenseSplit,
+  type SplitShareEntry,
 } from "@/features/expenses/calculations";
+import {
+  buildCanonicalMoneySummaryInput,
+  computeMoneyInputHash,
+  type OutingMoneySummaryView,
+} from "@/features/expenses/money-summary";
 import { getGroupMemberOptions, type PlanningMemberOption } from "@/features/planning/queries";
 import { isSupabaseConfigured } from "@/lib/env";
 import { createClient } from "@/lib/supabase/server";
@@ -39,18 +47,48 @@ export interface SettlementView {
   settledAt: string;
 }
 
+export interface OutingExpenseSplitView extends SavedExpenseSplit {
+  currencyCode: string;
+}
+
 export interface OutingExpensesData {
   expenses: ExpenseView[];
   settlements: SettlementView[];
   summary: OutingBalanceSummary;
   currencyCode: string;
+  split: OutingExpenseSplitView | null;
+  splitOutdated: boolean;
+  moneySummary?: OutingMoneySummaryView | null;
+  moneySummaryEnabled?: boolean;
+}
+
+function parseSplitShares(raw: unknown): SplitShareEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const shares: SplitShareEntry[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const record = item as Record<string, unknown>;
+    const userId = record.user_id ?? record.userId;
+    const shareAmountMinor = record.share_amount_minor ?? record.shareMinor;
+    if (
+      typeof userId === "string" &&
+      typeof shareAmountMinor === "number" &&
+      Number.isSafeInteger(shareAmountMinor) &&
+      shareAmountMinor >= 0
+    ) {
+      shares.push({ userId, shareAmountMinor });
+    }
+  }
+  return shares;
 }
 
 export async function getOutingExpensesData(
   outingId: string,
   memberIds: string[],
 ): Promise<OutingExpensesData> {
-  const result = await getOutingExpensesInternal(outingId, async () => memberIds);
+  const result = await getOutingExpensesInternal(outingId, null, async () =>
+    memberIds.map((userId) => ({ userId, displayName: "Member", avatarUrl: null })),
+  );
   return result.expensesData;
 }
 
@@ -63,27 +101,46 @@ export async function getOutingExpensesWithMembers(
   groupId: string,
 ): Promise<{ members: PlanningMemberOption[]; expensesData: OutingExpensesData }> {
   let members: PlanningMemberOption[] = [];
-  const result = await getOutingExpensesInternal(outingId, async () => {
+  const result = await getOutingExpensesInternal(outingId, groupId, async () => {
     members = await getGroupMemberOptions(groupId);
-    return members.map((m) => m.userId);
+    return members;
   });
   return { members, expensesData: result.expensesData };
 }
 
 async function getOutingExpensesInternal(
   outingId: string,
-  loadMemberIds: () => Promise<string[]>,
+  groupId: string | null,
+  loadMembers: () => Promise<PlanningMemberOption[]>,
 ): Promise<{ expensesData: OutingExpensesData }> {
   const emptySummary = calculateOutingBalances({ memberIds: [], expenses: [], settlements: [] });
   if (!isSupabaseConfigured() || !isValidUuid(outingId)) {
     return {
-      expensesData: { expenses: [], settlements: [], summary: emptySummary, currencyCode: "INR" },
+      expensesData: {
+        expenses: [],
+        settlements: [],
+        summary: emptySummary,
+        currencyCode: "INR",
+        split: null,
+        splitOutdated: false,
+        moneySummary: null,
+        moneySummaryEnabled: false,
+      },
     };
   }
 
   const supabase = await createClient();
-  const [memberIds, expRes, payersRes, sharesRes, settlementsRes] = await Promise.all([
-    loadMemberIds(),
+  const [
+    loadedMembers,
+    expRes,
+    payersRes,
+    sharesRes,
+    settlementsRes,
+    splitRes,
+    summaryRes,
+    settingRes,
+  ] = await Promise.all([
+    loadMembers(),
     supabase
       .from("outing_expenses")
       .select(
@@ -109,7 +166,28 @@ async function getOutingExpensesInternal(
       .eq("outing_id", outingId)
       .order("settled_at", { ascending: false })
       .limit(100),
+    supabase
+      .from("outing_expense_splits")
+      .select("outing_id, total_minor, currency_code, member_count, shares, split_by, split_at")
+      .eq("outing_id", outingId)
+      .maybeSingle(),
+    supabase
+      .from("outing_money_summaries")
+      .select(
+        "outing_id, input_hash, summary, status, provider, model, generated_at, error_code, claimed_at",
+      )
+      .eq("outing_id", outingId)
+      .maybeSingle(),
+    groupId
+      ? supabase
+          .from("group_ai_settings")
+          .select("money_ai_summary_enabled")
+          .eq("group_id", groupId)
+          .maybeSingle()
+      : Promise.resolve({ data: null, error: null }),
   ]);
+
+  const memberIds = loadedMembers.map((m) => m.userId);
 
   const payersByExp = new Map<string, { userId: string; amountMinor: number }[]>();
   for (const p of payersRes.data ?? []) {
@@ -173,18 +251,70 @@ async function getOutingExpensesInternal(
     settledAt: s.settled_at,
   }));
 
+  const rawSplit = splitRes.data;
+  const splitShares = rawSplit ? parseSplitShares(rawSplit.shares) : [];
+  const split: OutingExpenseSplitView | null =
+    rawSplit && splitShares.length > 0
+      ? {
+          totalMinor: Number(rawSplit.total_minor),
+          currencyCode: rawSplit.currency_code,
+          memberCount: rawSplit.member_count,
+          shares: splitShares,
+          splitBy: rawSplit.split_by,
+          splitAt: rawSplit.split_at,
+        }
+      : null;
+
   const summary = calculateOutingBalances({
     memberIds,
     expenses,
     settlements,
+    splitShares: split?.shares ?? null,
   });
+
+  const currencyCode = expenses[0]?.currencyCode ?? "INR";
+  const splitOutdated = isSavedSplitOutdated(split, summary.totalExpensesMinor, memberIds);
+
+  let moneySummary: OutingMoneySummaryView | null = null;
+  if (!summaryRes.error && summaryRes.data) {
+    const canonical = buildCanonicalMoneySummaryInput({
+      currencyCode,
+      expenses: expenses.map((e) => ({ amountMinor: e.amountMinor, category: e.category })),
+      members: loadedMembers.map((m) => ({ userId: m.userId, displayName: m.displayName })),
+      summary,
+      split,
+      splitOutdated,
+    });
+    const currentHash = await computeMoneyInputHash(canonical);
+    const matchesCurrent =
+      summaryRes.data.status === "ready" &&
+      Boolean(summaryRes.data.summary?.trim()) &&
+      summaryRes.data.input_hash === currentHash;
+
+    moneySummary = {
+      outingId: summaryRes.data.outing_id,
+      inputHash: summaryRes.data.input_hash,
+      summary: matchesCurrent ? summaryRes.data.summary : null,
+      status: summaryRes.data.status,
+      provider: summaryRes.data.provider,
+      model: summaryRes.data.model,
+      generatedAt: summaryRes.data.generated_at,
+      errorCode: summaryRes.data.error_code,
+      claimedAt: summaryRes.data.claimed_at,
+      matchesCurrent,
+    };
+  }
 
   return {
     expensesData: {
       expenses,
       settlements,
       summary,
-      currencyCode: expenses[0]?.currencyCode ?? "INR",
+      currencyCode,
+      split,
+      splitOutdated,
+      moneySummary,
+      moneySummaryEnabled: Boolean(!settingRes.error && settingRes.data?.money_ai_summary_enabled),
     },
   };
 }

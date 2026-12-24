@@ -170,3 +170,45 @@ export async function getPersonalAiMessages(conversationId: string) {
     .limit(60);
   return data ?? [];
 }
+
+/**
+ * Loads non-dismissed AI action proposals for a conversation so confirmed ("Added")
+ * state persists across reloads and rejected/dismissed proposals stay hidden.
+ */
+export async function getPersonalAiProposals(conversationId: string) {
+  if (!isSupabaseConfigured()) return [];
+  const user = await getCurrentUser();
+  if (!user) return [];
+  const supabase = await createClient();
+  const { data } = await supabase
+    .from("ai_action_proposals")
+    .select("id, outing_id, action_type, payload, status")
+    .eq("ai_conversation_id", conversationId)
+    .eq("user_id", user.id)
+    .neq("status", "rejected")
+    .order("created_at", { ascending: true })
+    .limit(30);
+
+  return (data ?? []).map((row) => {
+    const payload = (row.payload ?? {}) as {
+      title?: string;
+      amount?: number;
+      currency?: string;
+      category?: string;
+      payer_name?: string;
+      missing_fields?: ("amount" | "payer")[];
+    };
+    return {
+      id: row.id,
+      outingId: row.outing_id,
+      action_type: row.action_type,
+      title: String(payload.title ?? "Suggested item"),
+      amount: payload.amount,
+      currency: payload.currency,
+      category: payload.category,
+      payer_name: payload.payer_name,
+      missing_fields: payload.missing_fields,
+      status: row.status as "proposed" | "confirmed" | "rejected",
+    };
+  });
+}

@@ -5,6 +5,9 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
+import { DeletedRecordState } from "@/components/layout/deleted-record-state";
+import { DeleteEntityMenu } from "@/features/deletion/components/delete-entity-menu";
+import { getDeletedRecordForCaller } from "@/features/deletion/queries";
 import { GroupAiSettingsCard } from "@/features/ai/components/group-ai-settings-card";
 import { getGroupAiSettings } from "@/features/ai/queries";
 import { EditGroupDialog } from "@/features/groups/components/edit-group-dialog";
@@ -38,7 +41,21 @@ export default async function GroupDetailPage({
     getGroupAiSettings(groupId),
   ]);
 
-  if (!user || !group) {
+  if (!user) {
+    notFound();
+  }
+  if (!group) {
+    const tombstone = await getDeletedRecordForCaller("group", groupId);
+    if (tombstone) {
+      return (
+        <DeletedRecordState
+          entityType="group"
+          title={tombstone.title}
+          backHref="/groups"
+          backLabel="Back to groups"
+        />
+      );
+    }
     notFound();
   }
 
@@ -115,6 +132,12 @@ export default async function GroupDetailPage({
             groupId={group.id}
             groupName={group.name}
             disabledReason={leaveCheck.allowed ? undefined : leaveCheck.reason}
+          />
+          <DeleteEntityMenu
+            entityType="group"
+            entityId={group.id}
+            entityName={group.name}
+            isOwner={group.myRole === "owner"}
           />
         </div>
       </header>

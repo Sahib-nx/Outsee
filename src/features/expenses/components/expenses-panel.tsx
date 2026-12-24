@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { useRouter } from "next/navigation";
-import { ArrowRight, CheckCircle2, Loader2, Receipt, Trash2, Undo2 } from "lucide-react";
+import { CheckCircle2, Loader2, Receipt, Trash2, Undo2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -15,27 +15,38 @@ import {
   deleteExpenseAction,
   recordExpenseAction,
   recordSettlementAction,
+  splitOutingExpenseTotalAction,
   voidSettlementAction,
 } from "@/features/expenses/actions";
 import { formatMinorCurrency } from "@/features/expenses/calculations";
 import type { OutingExpensesData } from "@/features/expenses/queries";
 import { EXPENSE_CATEGORIES } from "@/features/expenses/schemas";
+import { useMoneyRealtime } from "@/features/expenses/use-money-realtime";
+import { MoneyAiSummaryCard } from "@/features/expenses/components/money-ai-summary-card";
+import {
+  SPLIT_OUTDATED_MESSAGE,
+  WhoPaysWhomList,
+} from "@/features/expenses/components/who-pays-whom";
 import type { PlanningMemberOption } from "@/features/planning/queries";
 import { formatDate } from "@/lib/utils";
 import type { ExpenseSplitMethod } from "@/types/database";
 
 export function ExpensesPanel({
   outingId,
+  groupId,
   data,
   members,
   currentUserId,
   isAdmin,
+  isOwner = false,
 }: {
   outingId: string;
+  groupId?: string;
   data: OutingExpensesData;
   members: PlanningMemberOption[];
   currentUserId: string;
   isAdmin: boolean;
+  isOwner?: boolean;
 }) {
   const router = useRouter();
   const workspace = useOutingWorkspace();
@@ -46,6 +57,7 @@ export function ExpensesPanel({
       router.refresh();
     }
   }, [workspace, router]);
+  useMoneyRealtime({ outingId, groupId, onChange: refresh });
   const [state, action, isPending] = React.useActionState(recordExpenseAction, null);
   React.useEffect(() => {
     if (state?.ok) refresh();
@@ -59,6 +71,7 @@ export function ExpensesPanel({
     Record<string, { included: boolean; value: string }>
   >(() => Object.fromEntries(members.map((m) => [m.userId, { included: true, value: "" }])));
   const [busyKey, setBusyKey] = React.useState<string | null>(null);
+  const [isSplitting, setIsSplitting] = React.useState(false);
   const [actionError, setActionError] = React.useState<string | null>(null);
 
   const memberName = React.useCallback(
@@ -90,7 +103,34 @@ export function ExpensesPanel({
     [members, shareState],
   );
 
+  const handleSplit = async () => {
+    if (isSplitting || !isOwner || data.summary.totalExpensesMinor <= 0) return;
+    setActionError(null);
+    setIsSplitting(true);
+    try {
+      const res = await splitOutingExpenseTotalAction(outingId);
+      if (!res.ok) {
+        setActionError(res.error);
+        toast.error(res.error);
+        return;
+      }
+      toast.success(res.message ?? "Total split equally.");
+      refresh();
+    } catch {
+      const message = "Could not split the total. Please try again.";
+      setActionError(message);
+      toast.error(message);
+    } finally {
+      setIsSplitting(false);
+    }
+  };
+
   const handleSettle = async (fromUserId: string, toUserId: string, amountMinor: number) => {
+    if (data.splitOutdated) {
+      setActionError(SPLIT_OUTDATED_MESSAGE);
+      toast.error(SPLIT_OUTDATED_MESSAGE);
+      return;
+    }
     const key = `${fromUserId}-${toUserId}-${amountMinor}`;
     if (busyKey === key) return;
     // Deterministic idempotency key prevents duplicate settlements on double-clicks/retries.
@@ -178,38 +218,85 @@ export function ExpensesPanel({
         </div>
       ) : null}
 
-      {/* Optimized settlement suggestions */}
-      {data.summary.suggestedSettlements.length > 0 ? (
+      {data.splitOutdated ? (
+        <div
+          role="alert"
+          className="rounded-lg border border-warm/30 bg-warm-soft px-3 py-2 text-xs text-warm"
+        >
+          {SPLIT_OUTDATED_MESSAGE}
+        </div>
+      ) : null}
+
+      <MoneyAiSummaryCard
+        outingId={outingId}
+        groupId={groupId}
+        isOwner={isOwner}
+        enabled={Boolean(data.moneySummaryEnabled)}
+        summary={data.moneySummary ?? null}
+        hasExpenses={data.summary.totalExpensesMinor > 0}
+        onUpdated={refresh}
+      />
+
+      {isOwner && (data.expenses.length > 0 || Boolean(data.split)) ? (
+        <Card className="flex flex-wrap items-center justify-between gap-3 p-4">
+          <div className="min-w-0">
+            <p className="text-sm font-semibold text-ink">
+              {data.split && !data.splitOutdated ? "Total split equally" : "Split the total"}
+            </p>
+            <p className="mt-0.5 text-xs text-ink-muted">
+              {data.split && !data.splitOutdated
+                ? `Split between ${data.split.memberCount} ${
+                    data.split.memberCount === 1 ? "member" : "members"
+                  }.`
+                : "Split equally between every current member."}
+            </p>
+          </div>
+          {!data.split || data.splitOutdated ? (
+            <Button
+              type="button"
+              size="sm"
+              disabled={isSplitting || data.summary.totalExpensesMinor <= 0}
+              onClick={() => void handleSplit()}
+            >
+              {isSplitting ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              ) : null}
+              {data.split ? "Split again" : "Split total"}
+            </Button>
+          ) : null}
+        </Card>
+      ) : null}
+
+      {/* Everyone sees who pays whom; the current member's own result is first and highlighted. */}
+      {Boolean(data.split) || data.summary.suggestedSettlements.length > 0 ? (
         <Card>
           <CardHeader className="pb-2">
-            <CardTitle className="text-sm">Suggested settlements</CardTitle>
+            <CardTitle className="text-sm">Who pays whom</CardTitle>
             <CardDescription className="text-xs">
-              Deterministic minimal-transfer plan calculated from exact integer balances.
+              Payments calculated from the split and adjusted for recorded settlements.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-2">
-            {data.summary.suggestedSettlements.map((s) => {
-              const key = `${s.fromUserId}-${s.toUserId}-${s.amountMinor}`;
-              const canSettle =
-                isAdmin || currentUserId === s.fromUserId || currentUserId === s.toUserId;
-              return (
-                <div
-                  key={key}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface-muted/50 px-3 py-2.5"
-                >
-                  <div className="flex flex-wrap items-center gap-1.5 text-sm">
-                    <span className="font-semibold text-ink">{memberName(s.fromUserId)}</span>
-                    <ArrowRight className="h-3.5 w-3.5 text-ink-muted" aria-hidden="true" />
-                    <span className="font-semibold text-ink">{memberName(s.toUserId)}</span>
-                    <Badge variant="warm">
-                      {formatMinorCurrency(s.amountMinor, data.currencyCode)}
-                    </Badge>
-                  </div>
-                  {canSettle ? (
+            {data.summary.suggestedSettlements.length === 0 ? (
+              <p className="rounded-lg border border-border bg-surface-muted/50 px-3 py-2.5 text-xs text-ink-muted">
+                All settled up — no payments left.
+              </p>
+            ) : (
+              <WhoPaysWhomList
+                settlements={data.summary.suggestedSettlements}
+                memberName={memberName}
+                currentUserId={currentUserId}
+                currencyCode={data.currencyCode}
+                renderAction={(s) => {
+                  const key = `${s.fromUserId}-${s.toUserId}-${s.amountMinor}`;
+                  const canSettle =
+                    isAdmin || currentUserId === s.fromUserId || currentUserId === s.toUserId;
+                  if (!canSettle) return null;
+                  return (
                     <Button
                       size="sm"
                       variant="outline"
-                      disabled={busyKey === key}
+                      disabled={data.splitOutdated || busyKey === key}
                       onClick={() => handleSettle(s.fromUserId, s.toUserId, s.amountMinor)}
                     >
                       {busyKey === key ? (
@@ -219,10 +306,10 @@ export function ExpensesPanel({
                       )}
                       Mark settled
                     </Button>
-                  ) : null}
-                </div>
-              );
-            })}
+                  );
+                }}
+              />
+            )}
           </CardContent>
         </Card>
       ) : null}

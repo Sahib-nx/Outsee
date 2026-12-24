@@ -51,3 +51,25 @@ export const recordSettlementSchema = z.object({
   idempotencyKey: z.string().min(8).max(100),
   notes: z.string().trim().max(240).optional(),
 });
+
+export const createMyExpenseSchema = z.object({
+  outingId: z.string().uuid(),
+  description: z
+    .string()
+    .trim()
+    .min(2, "What was this expense for?")
+    .max(160, "Keep the description under 160 characters."),
+  amount: z.string().trim().min(1, "Enter an amount"),
+  clientRequestId: z.string().max(80).optional(),
+});
+
+export const updateMyExpenseSchema = z.object({
+  outingId: z.string().uuid(),
+  expenseId: z.string().uuid(),
+  description: z
+    .string()
+    .trim()
+    .min(2, "What was this expense for?")
+    .max(160, "Keep the description under 160 characters."),
+  amount: z.string().trim().min(1, "Enter an amount"),
+});

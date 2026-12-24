@@ -713,6 +713,37 @@ export interface Database {
         };
         Relationships: [];
       };
+      outing_expense_splits: {
+        Row: {
+          outing_id: string;
+          total_minor: number;
+          currency_code: string;
+          member_count: number;
+          shares: Json;
+          split_by: string | null;
+          split_at: string;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          outing_id: string;
+          total_minor: number;
+          currency_code?: string;
+          member_count: number;
+          shares: Json;
+          split_by?: string | null;
+          split_at?: string;
+        };
+        Update: {
+          total_minor?: number;
+          currency_code?: string;
+          member_count?: number;
+          shares?: Json;
+          split_by?: string | null;
+          split_at?: string;
+        };
+        Relationships: [];
+      };
       outing_settlements: {
         Row: {
           id: string;
@@ -1070,6 +1101,7 @@ export interface Database {
           group_id: string;
           personality: AiPersonality;
           enabled_in_chat: boolean;
+          money_ai_summary_enabled?: boolean;
           updated_by: string | null;
           updated_at: string;
         };
@@ -1077,13 +1109,78 @@ export interface Database {
           group_id: string;
           personality?: AiPersonality;
           enabled_in_chat?: boolean;
+          money_ai_summary_enabled?: boolean;
           updated_by?: string | null;
         };
         Update: {
           personality?: AiPersonality;
           enabled_in_chat?: boolean;
+          money_ai_summary_enabled?: boolean;
           updated_by?: string | null;
         };
+        Relationships: [];
+      };
+      outing_money_summaries: {
+        Row: {
+          outing_id: string;
+          input_hash: string;
+          summary: string | null;
+          status: "pending" | "ready" | "failed";
+          provider: AiProvider | null;
+          model: string | null;
+          generated_by: string | null;
+          claimed_at: string | null;
+          generated_at: string | null;
+          error_code: string | null;
+          updated_at: string;
+        };
+        Insert: {
+          outing_id: string;
+          input_hash: string;
+          summary?: string | null;
+          status: "pending" | "ready" | "failed";
+          provider?: AiProvider | null;
+          model?: string | null;
+          generated_by?: string | null;
+          claimed_at?: string | null;
+          generated_at?: string | null;
+          error_code?: string | null;
+        };
+        Update: {
+          input_hash?: string;
+          summary?: string | null;
+          status?: "pending" | "ready" | "failed";
+          provider?: AiProvider | null;
+          model?: string | null;
+          generated_by?: string | null;
+          claimed_at?: string | null;
+          generated_at?: string | null;
+          error_code?: string | null;
+        };
+        Relationships: [];
+      };
+      deleted_records: {
+        Row: {
+          id: string;
+          entity_type: "group" | "outing";
+          entity_id: string;
+          group_id: string | null;
+          title: string | null;
+          member_ids: string[];
+          deleted_by: string | null;
+          deleted_at: string;
+        };
+        Insert: {
+          id?: string;
+          entity_type: "group" | "outing";
+          entity_id: string;
+          group_id?: string | null;
+          title?: string | null;
+          member_ids: string[];
+          deleted_by?: string | null;
+          deleted_at?: string;
+        };
+        Update: Record<string, never>;
         Relationships: [];
       };
       ai_conversations: {
@@ -1284,6 +1381,41 @@ export interface Database {
       };
       is_outing_admin: {
         Args: { p_outing_id: string };
+        Returns: boolean;
+      };
+      is_outing_owner: {
+        Args: { p_outing_id: string };
+        Returns: boolean;
+      };
+      outing_expense_split_is_stale: {
+        Args: { p_outing_id: string };
+        Returns: boolean;
+      };
+      save_outing_expense_split: {
+        Args: {
+          p_outing_id: string;
+          p_total_minor: number;
+          p_shares: Json;
+          p_currency_code?: string;
+        };
+        Returns: string;
+      };
+      update_outing_expense: {
+        Args: {
+          p_expense_id: string;
+          p_outing_id: string;
+          p_description: string;
+          p_amount_minor: number;
+          p_category: ExpenseCategory | null;
+          p_expense_date: string | null;
+          p_receipt_path: string | null;
+          p_notes: string | null;
+          p_shares: Json;
+        };
+        Returns: string;
+      };
+      set_group_money_ai_summary_enabled: {
+        Args: { p_group_id: string; p_enabled: boolean };
         Returns: boolean;
       };
       is_conversation_member: {

@@ -261,43 +261,103 @@ export async function deleteAiConversationAction(conversationId: string): Promis
   const user = await getCurrentUser();
   if (!user || !isValidUuid(conversationId)) return { ok: false, error: "Invalid request." };
   const supabase = await createClient();
-  await supabase.from("ai_conversations").delete().eq("id", conversationId).eq("user_id", user.id);
+  const { data, error } = await supabase
+    .from("ai_conversations")
+    .delete()
+    .eq("id", conversationId)
+    .eq("user_id", user.id)
+    .select("id")
+    .maybeSingle();
+
+  if (error) {
+    return { ok: false, error: toSafeErrorMessage(error, "Could not delete this chat.") };
+  }
+  if (!data) {
+    return { ok: false, error: "Chat not found or already deleted." };
+  }
+
   revalidatePath("/assistant");
-  return { ok: true, data: undefined };
+  return { ok: true, data: undefined, message: "Chat deleted." };
 }
 
 /**
  * Explicitly confirmed execution of an AI action proposal.
- * Prevents duplicate execution via status === 'proposed' guard.
- * Financial transactions are NEVER auto-created (expense_draft redirects user to Expenses tab).
+ * Idempotent & race-safe: atomically claims `proposed -> confirmed` before inserting
+ * so rapid double-taps or retries can never create duplicate items. Rolls back to
+ * `proposed` if the insert fails so the user can safely retry.
+ * Financial transactions are NEVER auto-created (expense_draft redirects to Expenses tab).
  */
 export async function resolveAiActionProposal(
   proposalId: string,
   decision: "confirm" | "reject",
-): Promise<ActionResult<{ redirectTab?: string; outingId?: string }>> {
+): Promise<ActionResult<{ redirectTab?: string; outingId?: string; alreadyHandled?: boolean }>> {
   const user = await getCurrentUser();
   if (!user || !isValidUuid(proposalId)) return { ok: false, error: "Invalid request." };
 
   const supabase = await createClient();
-  const { data: proposal } = await supabase
+  const { data: proposal, error: loadError } = await supabase
     .from("ai_action_proposals")
-    .select("id, user_id, outing_id, action_type, payload, status")
+    .select("id, user_id, outing_id, action_type, payload, status, result_target_id")
     .eq("id", proposalId)
     .eq("user_id", user.id)
     .maybeSingle();
 
-  if (!proposal) return { ok: false, error: "Action proposal not found." };
-  if (proposal.status !== "proposed") {
-    return { ok: false, error: "This action proposal has already been handled." };
+  if (loadError) {
+    return { ok: false, error: toSafeErrorMessage(loadError, "Could not load this suggestion.") };
   }
+  if (!proposal) return { ok: false, error: "Action proposal not found." };
+
+  const redirectTabFor = (actionType: string) =>
+    actionType === "expense_draft"
+      ? "expenses"
+      : actionType === "equipment_item"
+        ? "equipment"
+        : actionType === "food_item"
+          ? "food"
+          : actionType === "checklist_item"
+            ? "checklists"
+            : "tasks";
 
   if (decision === "reject") {
-    await supabase
+    if (proposal.status === "rejected") {
+      return { ok: true, data: { alreadyHandled: true }, message: "Proposal dismissed." };
+    }
+    if (proposal.status === "confirmed") {
+      return { ok: false, error: "This item was already added to your outing." };
+    }
+    const { data: rejected, error: rejectErr } = await supabase
       .from("ai_action_proposals")
       .update({ status: "rejected", resolved_at: new Date().toISOString() })
       .eq("id", proposalId)
-      .eq("user_id", user.id);
+      .eq("user_id", user.id)
+      .eq("status", "proposed")
+      .select("id")
+      .maybeSingle();
+
+    if (rejectErr || !rejected) {
+      return {
+        ok: false,
+        error: toSafeErrorMessage(rejectErr, "Could not dismiss suggestion. Please retry."),
+      };
+    }
+    revalidatePath("/assistant");
     return { ok: true, data: {}, message: "Proposal dismissed." };
+  }
+
+  // Idempotent confirm: if already confirmed previously (e.g. network retry), do not insert again
+  if (proposal.status === "confirmed") {
+    return {
+      ok: true,
+      data: {
+        alreadyHandled: true,
+        redirectTab: redirectTabFor(proposal.action_type),
+        outingId: proposal.outing_id ?? undefined,
+      },
+      message: "Already added to outing.",
+    };
+  }
+  if (proposal.status === "rejected") {
+    return { ok: false, error: "This suggestion was dismissed." };
   }
 
   const payload = proposal.payload as { title?: string; quantity?: number };
@@ -308,8 +368,42 @@ export async function resolveAiActionProposal(
     return { ok: false, error: "Attach an outing before confirming this item." };
   }
 
+  // Atomically claim proposed -> confirmed BEFORE inserting so concurrent taps cannot duplicate
+  const { data: claimed, error: claimErr } = await supabase
+    .from("ai_action_proposals")
+    .update({ status: "confirmed", resolved_at: new Date().toISOString() })
+    .eq("id", proposalId)
+    .eq("user_id", user.id)
+    .eq("status", "proposed")
+    .select("id")
+    .maybeSingle();
+
+  if (claimErr) {
+    return { ok: false, error: toSafeErrorMessage(claimErr, "Could not add suggestion.") };
+  }
+  if (!claimed) {
+    return {
+      ok: true,
+      data: {
+        alreadyHandled: true,
+        redirectTab: redirectTabFor(proposal.action_type),
+        outingId: proposal.outing_id,
+      },
+      message: "Already added to outing.",
+    };
+  }
+
+  const rollbackClaim = async () => {
+    await supabase
+      .from("ai_action_proposals")
+      .update({ status: "proposed", resolved_at: null })
+      .eq("id", proposalId)
+      .eq("user_id", user.id)
+      .eq("status", "confirmed");
+  };
+
   let targetId: string | null = null;
-  let redirectTab = "overview";
+  let redirectTab = redirectTabFor(proposal.action_type);
 
   if (proposal.action_type === "expense_draft") {
     redirectTab = "expenses";
@@ -326,9 +420,14 @@ export async function resolveAiActionProposal(
       })
       .select("id")
       .single();
-    if (error || !data) return { ok: false, error: "Could not add equipment item." };
+    if (error || !data) {
+      await rollbackClaim();
+      return {
+        ok: false,
+        error: toSafeErrorMessage(error, "Could not add equipment item. Please retry."),
+      };
+    }
     targetId = data.id;
-    redirectTab = "equipment";
   } else if (proposal.action_type === "food_item") {
     const { data, error } = await supabase
       .from("outing_food_items")
@@ -340,9 +439,18 @@ export async function resolveAiActionProposal(
       })
       .select("id")
       .single();
-    if (error || !data) return { ok: false, error: "Could not add food item." };
-    targetId = data.id;
-    redirectTab = "food";
+    if (error || !data) {
+      // Duplicate unique item name means it's already in the outing
+      if (error?.code !== "23505") {
+        await rollbackClaim();
+        return {
+          ok: false,
+          error: toSafeErrorMessage(error, "Could not add food item. Please retry."),
+        };
+      }
+    } else {
+      targetId = data.id;
+    }
   } else if (proposal.action_type === "task" || proposal.action_type === "itinerary_note") {
     const { data, error } = await supabase
       .from("outing_tasks")
@@ -355,9 +463,14 @@ export async function resolveAiActionProposal(
       })
       .select("id")
       .single();
-    if (error || !data) return { ok: false, error: "Could not create task." };
+    if (error || !data) {
+      await rollbackClaim();
+      return {
+        ok: false,
+        error: toSafeErrorMessage(error, "Could not create task. Please retry."),
+      };
+    }
     targetId = data.id;
-    redirectTab = "tasks";
   } else if (proposal.action_type === "checklist_item") {
     const { data: lists } = await supabase
       .from("outing_checklists")
@@ -378,7 +491,10 @@ export async function resolveAiActionProposal(
         .single();
       checklistId = created?.id ?? null;
     }
-    if (!checklistId) return { ok: false, error: "Could not open checklist." };
+    if (!checklistId) {
+      await rollbackClaim();
+      return { ok: false, error: "Could not open checklist. Please retry." };
+    }
     const { data, error } = await supabase
       .from("outing_checklist_items")
       .insert({
@@ -390,28 +506,35 @@ export async function resolveAiActionProposal(
       })
       .select("id")
       .single();
-    if (error || !data) return { ok: false, error: "Could not add checklist item." };
-    targetId = data.id;
-    redirectTab = "checklists";
+    if (error || !data) {
+      if (error?.code !== "23505") {
+        await rollbackClaim();
+        return {
+          ok: false,
+          error: toSafeErrorMessage(error, "Could not add checklist item. Please retry."),
+        };
+      }
+    } else {
+      targetId = data.id;
+    }
   }
 
-  await supabase
-    .from("ai_action_proposals")
-    .update({
-      status: "confirmed",
-      result_target_id: targetId,
-      resolved_at: new Date().toISOString(),
-    })
-    .eq("id", proposalId)
-    .eq("user_id", user.id);
+  if (targetId) {
+    await supabase
+      .from("ai_action_proposals")
+      .update({ result_target_id: targetId })
+      .eq("id", proposalId)
+      .eq("user_id", user.id);
+  }
 
   revalidatePath(`/outings/${proposal.outing_id}`);
+  revalidatePath("/assistant");
   return {
     ok: true,
     data: { redirectTab, outingId: proposal.outing_id },
     message:
       proposal.action_type === "expense_draft"
         ? "Open the Expenses tab to confirm payers and split."
-        : "Action added to outing.",
+        : "Added to outing.",
   };
 }

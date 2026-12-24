@@ -1,4 +1,6 @@
 import { notFound } from "next/navigation";
+import { DeletedRecordState } from "@/components/layout/deleted-record-state";
+import { getDeletedRecordForCaller } from "@/features/deletion/queries";
 import { isGroupAdmin } from "@/features/groups/permissions";
 import { OutingWorkspace } from "@/features/outings/components/outing-workspace";
 import { canEditOuting } from "@/features/outings/permissions";
@@ -22,7 +24,21 @@ export default async function OutingDetailPage({
   const activeTab = parseOutingTab(query.tab);
 
   const [user, outing] = await Promise.all([getCurrentUser(), getOutingDetail(outingId)]);
-  if (!user || !outing) {
+  if (!user) {
+    notFound();
+  }
+  if (!outing) {
+    const tombstone = await getDeletedRecordForCaller("outing", outingId);
+    if (tombstone) {
+      return (
+        <DeletedRecordState
+          entityType="outing"
+          title={tombstone.title}
+          backHref={tombstone.groupId ? `/groups/${tombstone.groupId}` : "/outings"}
+          backLabel={tombstone.groupId ? "Back to group" : "Back to outings"}
+        />
+      );
+    }
     notFound();
   }
 

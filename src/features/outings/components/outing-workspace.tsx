@@ -23,6 +23,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
+import { DeleteEntityMenu } from "@/features/deletion/components/delete-entity-menu";
 import { formatMinorCurrency } from "@/features/expenses/calculations";
 import { generatePreparationInsights } from "@/features/intelligence/insights";
 import { ActivityBadge, OutingStatusBadge } from "@/features/outings/components/activity-badge";
@@ -507,19 +508,27 @@ export function OutingWorkspace({
               <ActivityBadge activityType={outing.activityType} />
               <OutingStatusBadge status={outing.status} />
             </div>
-            {activeTab !== "chat" ? (
-              <Button
-                type="button"
-                size="sm"
-                variant="secondary"
-                onMouseEnter={() => prefetchTab("chat")}
-                onFocus={() => prefetchTab("chat")}
-                onClick={() => switchTab("chat")}
-              >
-                <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
-                Open chat
-              </Button>
-            ) : null}
+            <div className="flex items-center gap-1.5">
+              {activeTab !== "chat" ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  onMouseEnter={() => prefetchTab("chat")}
+                  onFocus={() => prefetchTab("chat")}
+                  onClick={() => switchTab("chat")}
+                >
+                  <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
+                  Open chat
+                </Button>
+              ) : null}
+              <DeleteEntityMenu
+                entityType="outing"
+                entityId={outing.id}
+                entityName={outing.title}
+                isOwner={outing.myGroupRole === "owner"}
+              />
+            </div>
           </div>
 
           <h1 className="text-2xl font-bold tracking-tight text-ink sm:text-3xl">{outing.title}</h1>
@@ -923,18 +932,22 @@ export function OutingWorkspace({
                   isDesktop ? (
                     <LazyExpensesPanel
                       outingId={outing.id}
+                      groupId={outing.groupId}
                       data={cache.expensesData}
                       members={cache.members}
                       currentUserId={currentUserId}
                       isAdmin={admin}
+                      isOwner={outing.myGroupRole === "owner"}
                     />
                   ) : (
                     <LazyMobileMoneyPanel
                       outingId={outing.id}
+                      groupId={outing.groupId}
                       data={cache.expensesData}
                       members={cache.members}
                       currentUserId={currentUserId}
                       isAdmin={admin}
+                      isOwner={outing.myGroupRole === "owner"}
                     />
                   )
                 ) : (

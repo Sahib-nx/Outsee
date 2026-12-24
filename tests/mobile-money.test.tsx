@@ -7,12 +7,14 @@ const {
   mockRecordSettlementAction,
   mockDeleteExpenseAction,
   mockVoidSettlementAction,
+  mockSplitOutingExpenseTotalAction,
 } = vi.hoisted(() => ({
   mockRefresh: vi.fn(),
   mockRecordExpenseAction: vi.fn(),
   mockRecordSettlementAction: vi.fn(),
   mockDeleteExpenseAction: vi.fn(),
   mockVoidSettlementAction: vi.fn(),
+  mockSplitOutingExpenseTotalAction: vi.fn(),
 }));
 
 vi.mock("next/navigation", () => ({
@@ -24,14 +26,22 @@ vi.mock("@/features/expenses/actions", () => ({
   recordSettlementAction: mockRecordSettlementAction,
   deleteExpenseAction: mockDeleteExpenseAction,
   voidSettlementAction: mockVoidSettlementAction,
+  splitOutingExpenseTotalAction: mockSplitOutingExpenseTotalAction,
 }));
 
+import { calculateOutingBalances } from "@/features/expenses/calculations";
 import { MobileMoneyPanel } from "@/features/expenses/components/mobile-money-panel";
 import type { OutingExpensesData } from "@/features/expenses/queries";
 
 const MEMBERS = [
   { userId: "u1", displayName: "Aarav", avatarUrl: null },
   { userId: "u2", displayName: "Maya", avatarUrl: null },
+];
+
+const EXTRA_MEMBERS = [
+  ...MEMBERS,
+  { userId: "u3", displayName: "Sara", avatarUrl: null },
+  { userId: "u4", displayName: "Aman", avatarUrl: null },
 ];
 
 function makeData(overrides?: Partial<OutingExpensesData>): OutingExpensesData {
@@ -57,6 +67,8 @@ function makeData(overrides?: Partial<OutingExpensesData>): OutingExpensesData {
       },
     ],
     settlements: [],
+    split: null,
+    splitOutdated: false,
     summary: {
       totalExpensesMinor: 100000,
       totalSettledMinor: 0,
@@ -106,18 +118,35 @@ function makeEmptyData(): OutingExpensesData {
   });
 }
 
+function makeSavedSplit(): NonNullable<OutingExpensesData["split"]> {
+  return {
+    totalMinor: 100000,
+    currencyCode: "INR",
+    memberCount: 2,
+    shares: [
+      { userId: "u1", shareAmountMinor: 50000 },
+      { userId: "u2", shareAmountMinor: 50000 },
+    ],
+    splitBy: "u1",
+    splitAt: "2026-12-24T10:00:00.000Z",
+  };
+}
+
 function renderPanel(options?: {
   data?: OutingExpensesData;
+  members?: typeof MEMBERS;
   currentUserId?: string;
   isAdmin?: boolean;
+  isOwner?: boolean;
 }) {
   return render(
     <MobileMoneyPanel
       outingId="11111111-1111-4111-8111-111111111111"
       data={options?.data ?? makeData()}
-      members={MEMBERS}
+      members={options?.members ?? MEMBERS}
       currentUserId={options?.currentUserId ?? "u1"}
       isAdmin={options?.isAdmin ?? false}
+      isOwner={options?.isOwner ?? false}
     />,
   );
 }
@@ -144,6 +173,11 @@ beforeEach(() => {
     data: undefined,
     message: "Settlement voided.",
   });
+  mockSplitOutingExpenseTotalAction.mockResolvedValue({
+    ok: true,
+    data: { totalMinor: 100000, memberCount: 2 },
+    message: "Total split equally.",
+  });
 });
 
 describe("MobileMoneyPanel", () => {
@@ -153,13 +187,17 @@ describe("MobileMoneyPanel", () => {
     expect(screen.getByLabelText("Your balance")).toHaveTextContent(/You get\s*₹500/);
     expect(screen.getByText("Homestay booking")).toBeInTheDocument();
     expect(screen.getByText(/Paid by Aarav/)).toBeInTheDocument();
+    expect(screen.getByText("Who pays whom")).toBeInTheDocument();
+    const whoPaysRow = within(screen.getByRole("region", { name: "Who pays whom" })).getByRole(
+      "listitem",
+    );
+    expect(whoPaysRow).toHaveTextContent("Maya pays Aarav ₹500");
     expect(screen.getByRole("button", { name: "Settle" })).toBeInTheDocument();
     expect(screen.queryByText("Balances by member")).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Details" }));
 
     expect(screen.getByText("Balances by member")).toBeInTheDocument();
-    expect(screen.getByText("Suggested settlements")).toBeInTheDocument();
     expect(screen.getByText("Total spend")).toBeInTheDocument();
   });
 
@@ -368,5 +406,102 @@ describe("MobileMoneyPanel", () => {
     renderPanel({ data: otherUsersData, isAdmin: false });
     fireEvent.click(screen.getByRole("button", { name: "Expense options for Homestay booking" }));
     expect(screen.queryByRole("button", { name: "Delete expense" })).not.toBeInTheDocument();
+  });
+
+  it("shows everyone the full list with my result first and highlighted", () => {
+    const data = makeData({
+      split: makeSavedSplit(),
+      summary: {
+        ...makeData().summary,
+        suggestedSettlements: [
+          { fromUserId: "u2", toUserId: "u3", amountMinor: 10000 },
+          { fromUserId: "u4", toUserId: "u1", amountMinor: 25000 },
+          { fromUserId: "u3", toUserId: "u4", amountMinor: 5000 },
+        ],
+      },
+    });
+
+    renderPanel({ data, members: EXTRA_MEMBERS, currentUserId: "u1" });
+
+    const list = screen.getByRole("region", { name: "Who pays whom" });
+    const rows = within(list).getAllByRole("listitem");
+    expect(rows).toHaveLength(3);
+    expect(rows[0]).toHaveTextContent("Aman pays Aarav ₹250");
+    expect(rows[0]).toHaveAttribute("data-own", "true");
+    expect(rows[1]).toHaveTextContent("Maya pays Sara ₹100");
+    expect(rows[1]).not.toHaveAttribute("data-own");
+    expect(rows[2]).toHaveTextContent("Sara pays Aman ₹50");
+  });
+
+  it("subtracts recorded settlements from the who-pays-whom list", () => {
+    const summary = calculateOutingBalances({
+      memberIds: ["u1", "u2"],
+      expenses: [
+        {
+          id: "e1",
+          amountMinor: 100000,
+          payers: [{ userId: "u1", amountMinor: 100000 }],
+          shares: [
+            { userId: "u1", shareAmountMinor: 50000, isIncluded: true },
+            { userId: "u2", shareAmountMinor: 50000, isIncluded: true },
+          ],
+        },
+      ],
+      settlements: [{ fromUserId: "u2", toUserId: "u1", amountMinor: 20000, status: "settled" }],
+    });
+    const data = makeData({
+      split: makeSavedSplit(),
+      summary,
+      settlements: [
+        {
+          id: "s1",
+          fromUserId: "u2",
+          toUserId: "u1",
+          amountMinor: 20000,
+          currencyCode: "INR",
+          status: "settled",
+          notes: null,
+          settledAt: "2026-12-24T10:00:00.000Z",
+        },
+      ],
+    });
+
+    renderPanel({ data });
+
+    const list = screen.getByRole("region", { name: "Who pays whom" });
+    expect(within(list).getByRole("listitem")).toHaveTextContent("Maya pays Aarav ₹300");
+  });
+
+  it("marks an outdated split and disables settling until the owner splits again", () => {
+    const data = makeData({ split: makeSavedSplit(), splitOutdated: true });
+
+    renderPanel({ data, isOwner: true });
+
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Total or members changed. Ask the group owner to split again before settling.",
+    );
+    expect(screen.getByRole("button", { name: "Split again" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Settle" })).toBeDisabled();
+    const markSettled = screen.getByRole("button", { name: "Mark settled" });
+    expect(markSettled).toBeDisabled();
+
+    fireEvent.click(markSettled);
+    expect(mockRecordSettlementAction).not.toHaveBeenCalled();
+  });
+
+  it("lets only the owner split the total and refreshes the Money section", async () => {
+    const { unmount } = renderPanel({ isOwner: false });
+    expect(screen.queryByRole("button", { name: "Split total" })).not.toBeInTheDocument();
+    unmount();
+
+    renderPanel({ isOwner: true });
+    fireEvent.click(screen.getByRole("button", { name: "Split total" }));
+
+    await waitFor(() => {
+      expect(mockSplitOutingExpenseTotalAction).toHaveBeenCalledWith(
+        "11111111-1111-4111-8111-111111111111",
+      );
+    });
+    expect(mockRefresh).toHaveBeenCalled();
   });
 });

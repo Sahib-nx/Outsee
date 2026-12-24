@@ -2,6 +2,7 @@ import { PersonalAssistant } from "@/features/ai/components/personal-assistant";
 import {
   getPersonalAiConversations,
   getPersonalAiMessages,
+  getPersonalAiProposals,
   getUserAiSettings,
 } from "@/features/ai/queries";
 import { getMyOutings } from "@/features/outings/queries";
@@ -24,9 +25,12 @@ export default async function AssistantPage({
 
   const initialConversationId =
     params.c && conversations.some((c) => c.id === params.c) ? params.c : null;
-  const initialMessages = initialConversationId
-    ? await getPersonalAiMessages(initialConversationId)
-    : [];
+  const [initialMessages, initialProposals] = initialConversationId
+    ? await Promise.all([
+        getPersonalAiMessages(initialConversationId),
+        getPersonalAiProposals(initialConversationId),
+      ])
+    : [[], []];
 
   return (
     <div className="space-y-5">
@@ -47,6 +51,7 @@ export default async function AssistantPage({
           role: m.role,
           content: m.content,
         }))}
+        initialProposals={initialProposals}
       />
     </div>
   );

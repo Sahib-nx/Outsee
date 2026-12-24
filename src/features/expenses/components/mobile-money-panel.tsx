@@ -27,31 +27,39 @@ import {
   deleteExpenseAction,
   recordExpenseAction,
   recordSettlementAction,
+  splitOutingExpenseTotalAction,
   voidSettlementAction,
 } from "@/features/expenses/actions";
 import { formatMinorCurrency, type SuggestedSettlement } from "@/features/expenses/calculations";
 import type { OutingExpensesData } from "@/features/expenses/queries";
 import { EXPENSE_CATEGORIES } from "@/features/expenses/schemas";
+import { useMoneyRealtime } from "@/features/expenses/use-money-realtime";
+import { MoneyAiSummaryCard } from "@/features/expenses/components/money-ai-summary-card";
+import {
+  SPLIT_OUTDATED_MESSAGE,
+  settlementKey,
+  WhoPaysWhomList,
+} from "@/features/expenses/components/who-pays-whom";
 import type { PlanningMemberOption } from "@/features/planning/queries";
 import { cn, formatDate } from "@/lib/utils";
 import type { ExpenseCategory, ExpenseSplitMethod } from "@/types/database";
 
-function settlementKey(s: SuggestedSettlement): string {
-  return `${s.fromUserId}-${s.toUserId}-${s.amountMinor}`;
-}
-
 export function MobileMoneyPanel({
   outingId,
+  groupId,
   data,
   members,
   currentUserId,
   isAdmin,
+  isOwner = false,
 }: {
   outingId: string;
+  groupId?: string;
   data: OutingExpensesData;
   members: PlanningMemberOption[];
   currentUserId: string;
   isAdmin: boolean;
+  isOwner?: boolean;
 }) {
   const router = useRouter();
   const workspace = useOutingWorkspace();
@@ -62,10 +70,12 @@ export function MobileMoneyPanel({
       router.refresh();
     }
   }, [workspace, router]);
+  useMoneyRealtime({ outingId, groupId, onChange: refresh });
 
   const [detailsOpen, setDetailsOpen] = React.useState(false);
   const [actionError, setActionError] = React.useState<string | null>(null);
   const [busyKey, setBusyKey] = React.useState<string | null>(null);
+  const [isSplitting, setIsSplitting] = React.useState(false);
 
   const [selectedExpenseId, setSelectedExpenseId] = React.useState<string | null>(null);
   const [expenseSheetError, setExpenseSheetError] = React.useState<string | null>(null);
@@ -157,7 +167,30 @@ export function MobileMoneyPanel({
     setAddSheetOpen(true);
   };
 
+  const handleSplit = async () => {
+    if (isSplitting || !isOwner || data.summary.totalExpensesMinor <= 0) return;
+    setActionError(null);
+    setIsSplitting(true);
+    try {
+      const res = await splitOutingExpenseTotalAction(outingId);
+      if (!res.ok) {
+        setActionError(res.error);
+        toast.error(res.error);
+        return;
+      }
+      toast.success(res.message ?? "Total split equally.");
+      refresh();
+    } catch {
+      const message = "Could not split the total. Please try again.";
+      setActionError(message);
+      toast.error(message);
+    } finally {
+      setIsSplitting(false);
+    }
+  };
+
   const openSettlement = (settlement: SuggestedSettlement) => {
+    if (data.splitOutdated) return;
     setSettleError(null);
     setCanReturnToSettleList(false);
     setPendingSettlement(settlement);
@@ -165,7 +198,7 @@ export function MobileMoneyPanel({
   };
 
   const handleTopSettle = () => {
-    if (mySuggestedSettlements.length === 0) return;
+    if (data.splitOutdated || mySuggestedSettlements.length === 0) return;
     if (mySuggestedSettlements.length === 1) {
       openSettlement(mySuggestedSettlements[0]!);
       return;
@@ -186,6 +219,11 @@ export function MobileMoneyPanel({
   };
 
   const handleSettle = async (settlement: SuggestedSettlement) => {
+    if (data.splitOutdated) {
+      setActionError(SPLIT_OUTDATED_MESSAGE);
+      setSettleError(SPLIT_OUTDATED_MESSAGE);
+      return;
+    }
     const key = settlementKey(settlement);
     if (busyKey === key) return;
     // Deterministic idempotency key prevents duplicate settlements on double-clicks/retries.
@@ -311,6 +349,9 @@ export function MobileMoneyPanel({
       "All settled up"
     );
 
+  const showOwnerSplit = isOwner && (data.expenses.length > 0 || Boolean(data.split));
+  const showWhoPaysWhom = Boolean(data.split) || data.summary.suggestedSettlements.length > 0;
+
   return (
     <div className="space-y-4 pb-20 md:pb-0">
       <section
@@ -323,6 +364,7 @@ export function MobileMoneyPanel({
             type="button"
             size="sm"
             className="min-h-11 shrink-0 px-4"
+            disabled={data.splitOutdated}
             onClick={handleTopSettle}
           >
             Settle
@@ -337,6 +379,102 @@ export function MobileMoneyPanel({
         >
           {actionError}
         </div>
+      ) : null}
+
+      {data.splitOutdated ? (
+        <div
+          role="alert"
+          className="rounded-lg border border-warm/30 bg-warm-soft px-3 py-2 text-xs text-warm"
+        >
+          {SPLIT_OUTDATED_MESSAGE}
+        </div>
+      ) : null}
+
+      <MoneyAiSummaryCard
+        outingId={outingId}
+        groupId={groupId}
+        isOwner={isOwner}
+        enabled={Boolean(data.moneySummaryEnabled)}
+        summary={data.moneySummary ?? null}
+        hasExpenses={data.summary.totalExpensesMinor > 0}
+        onUpdated={refresh}
+      />
+
+      {showOwnerSplit ? (
+        <section
+          aria-label="Split total"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface px-4 py-3 shadow-card"
+        >
+          <div className="min-w-0">
+            <p className="text-sm font-semibold text-ink">
+              {data.split && !data.splitOutdated ? "Total split equally" : "Split the total"}
+            </p>
+            <p className="mt-0.5 text-xs text-ink-muted">
+              {data.split && !data.splitOutdated
+                ? `Split between ${data.split.memberCount} ${
+                    data.split.memberCount === 1 ? "member" : "members"
+                  }.`
+                : "Split equally between every current member."}
+            </p>
+          </div>
+          {!data.split || data.splitOutdated ? (
+            <Button
+              type="button"
+              size="sm"
+              className="min-h-11 shrink-0 px-4"
+              disabled={isSplitting || data.summary.totalExpensesMinor <= 0}
+              onClick={() => void handleSplit()}
+            >
+              {isSplitting ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : null}
+              {data.split ? "Split again" : "Split total"}
+            </Button>
+          ) : null}
+        </section>
+      ) : null}
+
+      {showWhoPaysWhom ? (
+        <section aria-labelledby="mobile-who-pays-heading" className="space-y-2.5">
+          <h2 id="mobile-who-pays-heading" className="text-sm font-semibold text-ink">
+            Who pays whom
+          </h2>
+          {data.summary.suggestedSettlements.length === 0 ? (
+            <p className="rounded-xl border border-border bg-surface px-4 py-3 text-xs text-ink-muted shadow-card">
+              All settled up — no payments left.
+            </p>
+          ) : (
+            <WhoPaysWhomList
+              settlements={data.summary.suggestedSettlements}
+              memberName={memberName}
+              currentUserId={currentUserId}
+              currencyCode={data.currencyCode}
+              renderAction={(settlement) => {
+                const canSettle =
+                  isAdmin ||
+                  currentUserId === settlement.fromUserId ||
+                  currentUserId === settlement.toUserId;
+                if (!canSettle) return null;
+                const key = settlementKey(settlement);
+                return (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="min-h-11 w-full"
+                    disabled={data.splitOutdated || busyKey === key}
+                    onClick={() => openSettlement(settlement)}
+                  >
+                    {busyKey === key ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <CheckCircle2 className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+                    )}
+                    Mark settled
+                  </Button>
+                );
+              }}
+            />
+          )}
+        </section>
       ) : null}
 
       <section aria-labelledby="mobile-expenses-heading" className="space-y-2.5">
@@ -441,56 +579,6 @@ export function MobileMoneyPanel({
                   {data.summary.suggestedSettlements.length}
                 </p>
               </div>
-            </div>
-
-            <div className="rounded-xl border border-border bg-surface p-3 shadow-card">
-              <h3 className="text-sm font-semibold text-ink">Suggested settlements</h3>
-              {data.summary.suggestedSettlements.length === 0 ? (
-                <p className="mt-2 text-xs text-ink-muted">No open settlements.</p>
-              ) : (
-                <div className="mt-2 space-y-2">
-                  {data.summary.suggestedSettlements.map((settlement) => {
-                    const key = settlementKey(settlement);
-                    const canSettle =
-                      isAdmin ||
-                      currentUserId === settlement.fromUserId ||
-                      currentUserId === settlement.toUserId;
-                    return (
-                      <div
-                        key={key}
-                        className="rounded-lg border border-border bg-surface-muted/50 p-2.5"
-                      >
-                        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-                          <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs">
-                            <span className="font-semibold text-ink">
-                              {memberName(settlement.fromUserId)}
-                            </span>
-                            <ArrowRight className="h-3.5 w-3.5 text-ink-muted" aria-hidden="true" />
-                            <span className="font-semibold text-ink">
-                              {memberName(settlement.toUserId)}
-                            </span>
-                          </div>
-                          <Badge variant="warm">
-                            {formatMinorCurrency(settlement.amountMinor, data.currencyCode)}
-                          </Badge>
-                        </div>
-                        {canSettle ? (
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            className="mt-2 min-h-11 w-full"
-                            onClick={() => openSettlement(settlement)}
-                          >
-                            <CheckCircle2 className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
-                            Mark settled
-                          </Button>
-                        ) : null}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
             </div>
 
             {data.summary.perMember.length > 0 ? (
@@ -953,6 +1041,11 @@ export function MobileMoneyPanel({
 
           {pendingSettlement ? (
             <div className="space-y-4">
+              {data.splitOutdated ? (
+                <p role="alert" className="rounded-lg bg-warm-soft px-3 py-2 text-xs text-warm">
+                  {SPLIT_OUTDATED_MESSAGE}
+                </p>
+              ) : null}
               <div className="rounded-xl bg-surface-muted p-4 text-center">
                 <p className="text-sm text-ink">
                   <span className="font-semibold">{memberName(pendingSettlement.fromUserId)}</span>{" "}
@@ -981,7 +1074,7 @@ export function MobileMoneyPanel({
                 <Button
                   type="button"
                   className="min-h-12 flex-1"
-                  disabled={busyKey === settlementKey(pendingSettlement)}
+                  disabled={data.splitOutdated || busyKey === settlementKey(pendingSettlement)}
                   onClick={() => void handleSettle(pendingSettlement)}
                 >
                   {busyKey === settlementKey(pendingSettlement) ? (
