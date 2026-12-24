@@ -2,6 +2,7 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { Libre_Bodoni, Poppins } from "next/font/google";
 import { ArrowRight, Compass, Mountain, ShieldCheck, Users } from "lucide-react";
+import { Logo } from "@/components/layout/logo";
 import { ThemeToggle } from "@/components/layout/theme-toggle";
 import { GoogleAuthButton } from "@/features/auth/components/google-auth-button";
 import { LandingHeroImage } from "@/features/landing/components/landing-hero-image";
@@ -69,12 +70,9 @@ export default async function LandingPage() {
           <Link
             href="/"
             aria-label="Outsee home"
-            className={`${LINK_CLASS} inline-flex shrink-0 items-center gap-2`}
+            className={`${LINK_CLASS} inline-flex shrink-0 items-center`}
           >
-            <span className="inline-flex h-8 w-8 items-center justify-center rounded-[10px] bg-lnd-cta text-lnd-cta-fg">
-              <Mountain className="h-[18px] w-[18px]" strokeWidth={2.25} aria-hidden="true" />
-            </span>
-            <span className="text-base leading-6 font-semibold text-lnd-on">Outsee</span>
+            <Logo className="max-[400px]:h-7 max-[400px]:w-[108px]" />
           </Link>
 
           <nav

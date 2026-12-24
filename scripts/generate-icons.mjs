@@ -57,126 +57,184 @@ function encodePng(width, height, pixels) {
   ]);
 }
 
-function blendPixel(pixels, width, x, y, r, g, b, a) {
-  const idx = (y * width + x) * 4;
-  const alpha = Math.max(0, Math.min(1, a));
-  const inv = 1 - alpha;
-  pixels[idx] = Math.round(r * alpha + pixels[idx] * inv);
-  pixels[idx + 1] = Math.round(g * alpha + pixels[idx + 1] * inv);
-  pixels[idx + 2] = Math.round(b * alpha + pixels[idx + 2] * inv);
-  pixels[idx + 3] = 255;
+function paeth(a, b, c) {
+  const p = a + b - c;
+  const pa = Math.abs(p - a);
+  const pb = Math.abs(p - b);
+  const pc = Math.abs(p - c);
+  if (pa <= pb && pa <= pc) return a;
+  if (pb <= pc) return b;
+  return c;
 }
 
-function sdfRoundedRect(px, py, cx, cy, hw, hh, radius) {
-  const dx = Math.abs(px - cx) - hw + radius;
-  const dy = Math.abs(py - cy) - hh + radius;
-  return Math.hypot(Math.max(dx, 0), Math.max(dy, 0)) + Math.min(Math.max(dx, dy), 0) - radius;
-}
+/** Decodes non-interlaced 8-bit RGBA/RGB PNGs (used for the supplied logo asset). */
+function decodePng(buffer) {
+  const signature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  if (!buffer.subarray(0, 8).equals(signature)) {
+    throw new Error("Not a PNG file");
+  }
 
-function pointInTriangle(px, py, ax, ay, bx, by, cx, cy) {
-  const v0x = cx - ax;
-  const v0y = cy - ay;
-  const v1x = bx - ax;
-  const v1y = by - ay;
-  const v2x = px - ax;
-  const v2y = py - ay;
-  const dot00 = v0x * v0x + v0y * v0y;
-  const dot01 = v0x * v1x + v0y * v1y;
-  const dot02 = v0x * v2x + v0y * v2y;
-  const dot11 = v1x * v1x + v1y * v1y;
-  const dot12 = v1x * v2x + v1y * v2y;
-  const inv = 1 / (dot00 * dot11 - dot01 * dot01);
-  const u = (dot11 * dot02 - dot01 * dot12) * inv;
-  const v = (dot00 * dot12 - dot01 * dot02) * inv;
-  return u >= 0 && v >= 0 && u + v <= 1;
-}
+  let width = 0;
+  let height = 0;
+  let colorType = 0;
+  let bitDepth = 0;
+  let interlace = 0;
+  const idatChunks = [];
 
-/**
- * Generates clean Outsee mountain-compass brand icons without external native deps.
- * Supersampled slightly via analytical coverage for crisp edges.
- */
-function renderIcon(size, maskable = false) {
-  const pixels = Buffer.alloc(size * size * 4);
-  const bg = { r: 31, g: 92, b: 69 }; // #1f5c45 forest spruce
-  const bgDark = { r: 22, g: 66, b: 50 };
-  const peak = { r: 247, g: 246, b: 242 }; // #f7f6f2 alabaster
-  const ridge = { r: 214, g: 229, b: 221 };
-  const sun = { r: 224, g: 142, b: 82 }; // #e08e52 campfire amber
+  let offset = 8;
+  while (offset < buffer.length) {
+    const length = buffer.readUInt32BE(offset);
+    const type = buffer.subarray(offset + 4, offset + 8).toString("ascii");
+    const data = buffer.subarray(offset + 8, offset + 8 + length);
+    if (type === "IHDR") {
+      width = data.readUInt32BE(0);
+      height = data.readUInt32BE(4);
+      bitDepth = data[8];
+      colorType = data[9];
+      interlace = data[12];
+    } else if (type === "IDAT") {
+      idatChunks.push(data);
+    } else if (type === "IEND") {
+      break;
+    }
+    offset += 12 + length;
+  }
 
-  const scale = maskable ? 0.62 : 0.78;
-  const cornerRadius = maskable ? 0 : size * 0.22;
+  if (!width || !height) throw new Error("PNG is missing IHDR dimensions");
+  if (bitDepth !== 8 || interlace !== 0 || (colorType !== 6 && colorType !== 2)) {
+    throw new Error("Unsupported PNG format; expected 8-bit non-interlaced RGB/RGBA");
+  }
 
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const idx = (y * size + x) * 4;
-      const nx = x + 0.5;
-      const ny = y + 0.5;
+  const channels = colorType === 6 ? 4 : 3;
+  const stride = width * channels;
+  const raw = zlib.inflateSync(Buffer.concat(idatChunks));
+  const unfiltered = Buffer.alloc(stride * height);
 
-      // Background rounded rect (or full bleed for maskable)
-      if (!maskable) {
-        const d = sdfRoundedRect(nx, ny, size / 2, size / 2, size / 2, size / 2, cornerRadius);
-        if (d > 0.7) {
-          pixels[idx + 3] = 0;
-          continue;
-        }
-        const edgeAlpha = d < -0.7 ? 1 : 0.5 - d / 1.4;
-        const grad = ny / size;
-        pixels[idx] = Math.round(bg.r * (1 - grad) + bgDark.r * grad);
-        pixels[idx + 1] = Math.round(bg.g * (1 - grad) + bgDark.g * grad);
-        pixels[idx + 2] = Math.round(bg.b * (1 - grad) + bgDark.b * grad);
-        pixels[idx + 3] = Math.round(edgeAlpha * 255);
-      } else {
-        const grad = ny / size;
-        pixels[idx] = Math.round(bg.r * (1 - grad) + bgDark.r * grad);
-        pixels[idx + 1] = Math.round(bg.g * (1 - grad) + bgDark.g * grad);
-        pixels[idx + 2] = Math.round(bg.b * (1 - grad) + bgDark.b * grad);
-        pixels[idx + 3] = 255;
-      }
-
-      // Normalize into [-1, 1] artboard
-      const ux = ((nx / size) * 2 - 1) / scale;
-      const uy = ((ny / size) * 2 - 1) / scale;
-
-      // Rising campfire sun circle
-      const sunDist = Math.hypot(ux - 0.34, uy + 0.42);
-      if (sunDist < 0.22) {
-        const a = Math.min(1, (0.22 - sunDist) * size * 0.14);
-        blendPixel(pixels, size, x, y, sun.r, sun.g, sun.b, a);
-      }
-
-      // Secondary mountain ridge (right)
-      if (pointInTriangle(ux, uy, -0.05, 0.52, 0.4, -0.18, 0.88, 0.52)) {
-        blendPixel(pixels, size, x, y, ridge.r, ridge.g, ridge.b, 0.92);
-      }
-
-      // Primary mountain peak (left/center)
-      if (pointInTriangle(ux, uy, -0.84, 0.52, -0.18, -0.5, 0.5, 0.52)) {
-        blendPixel(pixels, size, x, y, peak.r, peak.g, peak.b, 1);
-      }
-
-      // Trail arc cutout accent inside main peak
-      const trailDist = Math.abs(Math.hypot(ux + 0.18, uy - 0.72) - 0.56);
-      if (ux > -0.35 && ux < 0.08 && uy > 0.16 && uy < 0.52 && trailDist < 0.045) {
-        blendPixel(pixels, size, x, y, bg.r, bg.g, bg.b, 0.95);
-      }
+  let rawOffset = 0;
+  for (let y = 0; y < height; y++) {
+    const filter = raw[rawOffset++];
+    for (let x = 0; x < stride; x++) {
+      const value = raw[rawOffset++];
+      const left = x >= channels ? unfiltered[y * stride + x - channels] : 0;
+      const up = y > 0 ? unfiltered[(y - 1) * stride + x] : 0;
+      const upLeft = x >= channels && y > 0 ? unfiltered[(y - 1) * stride + x - channels] : 0;
+      let decoded;
+      if (filter === 0) decoded = value;
+      else if (filter === 1) decoded = (value + left) & 0xff;
+      else if (filter === 2) decoded = (value + up) & 0xff;
+      else if (filter === 3) decoded = (value + Math.floor((left + up) / 2)) & 0xff;
+      else if (filter === 4) decoded = (value + paeth(left, up, upLeft)) & 0xff;
+      else throw new Error(`Unsupported PNG filter ${filter}`);
+      unfiltered[y * stride + x] = decoded;
     }
   }
 
-  return encodePng(size, size, pixels);
+  const pixels = Buffer.alloc(width * height * 4);
+  for (let i = 0, j = 0; i < width * height; i++, j += channels) {
+    pixels[i * 4] = unfiltered[j];
+    pixels[i * 4 + 1] = unfiltered[j + 1];
+    pixels[i * 4 + 2] = unfiltered[j + 2];
+    pixels[i * 4 + 3] = channels === 4 ? unfiltered[j + 3] : 255;
+  }
+
+  return { width, height, pixels };
+}
+
+/**
+ * Resizes a square crop of the source, flattening RGBA over black first so the
+ * supplied logo's dark transparency renders consistently as an app icon.
+ */
+function renderIconFromLogo(logo, cropSize, targetSize) {
+  // The supplied logo mark is centered in the 1536×1024 lockup at this position.
+  const markCenterX = Math.round(logo.width * 0.2337);
+  const markCenterY = Math.round(logo.height * 0.4746);
+  const cropLeft = Math.max(
+    0,
+    Math.min(logo.width - cropSize, markCenterX - Math.round(cropSize / 2)),
+  );
+  const cropTop = Math.max(
+    0,
+    Math.min(logo.height - cropSize, markCenterY - Math.round(cropSize / 2)),
+  );
+
+  // Composite the crop onto black (opaque), preserving the logo's original pixels.
+  const crop = Buffer.alloc(cropSize * cropSize * 4);
+  for (let y = 0; y < cropSize; y++) {
+    for (let x = 0; x < cropSize; x++) {
+      const srcIdx = ((cropTop + y) * logo.width + (cropLeft + x)) * 4;
+      const dstIdx = (y * cropSize + x) * 4;
+      const alpha = logo.pixels[srcIdx + 3] / 255;
+      crop[dstIdx] = Math.round(logo.pixels[srcIdx] * alpha);
+      crop[dstIdx + 1] = Math.round(logo.pixels[srcIdx + 1] * alpha);
+      crop[dstIdx + 2] = Math.round(logo.pixels[srcIdx + 2] * alpha);
+      crop[dstIdx + 3] = 255;
+    }
+  }
+
+  // Area-average resampling handles both downscaling and modest upscaling smoothly.
+  const out = Buffer.alloc(targetSize * targetSize * 4);
+  const scale = cropSize / targetSize;
+  for (let dy = 0; dy < targetSize; dy++) {
+    const sy0 = dy * scale;
+    const sy1 = (dy + 1) * scale;
+    const yStart = Math.floor(sy0);
+    const yEnd = Math.min(cropSize - 1, Math.ceil(sy1) - 1);
+    for (let dx = 0; dx < targetSize; dx++) {
+      const sx0 = dx * scale;
+      const sx1 = (dx + 1) * scale;
+      const xStart = Math.floor(sx0);
+      const xEnd = Math.min(cropSize - 1, Math.ceil(sx1) - 1);
+
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      let totalWeight = 0;
+      for (let sy = yStart; sy <= yEnd; sy++) {
+        const wy = Math.min(sy + 1, sy1) - Math.max(sy, sy0);
+        if (wy <= 0) continue;
+        for (let sx = xStart; sx <= xEnd; sx++) {
+          const wx = Math.min(sx + 1, sx1) - Math.max(sx, sx0);
+          if (wx <= 0) continue;
+          const weight = wx * wy;
+          const srcIdx = (sy * cropSize + sx) * 4;
+          r += crop[srcIdx] * weight;
+          g += crop[srcIdx + 1] * weight;
+          b += crop[srcIdx + 2] * weight;
+          totalWeight += weight;
+        }
+      }
+
+      const dstIdx = (dy * targetSize + dx) * 4;
+      out[dstIdx] = Math.round(r / totalWeight);
+      out[dstIdx + 1] = Math.round(g / totalWeight);
+      out[dstIdx + 2] = Math.round(b / totalWeight);
+      out[dstIdx + 3] = 255;
+    }
+  }
+
+  return encodePng(targetSize, targetSize, out);
 }
 
 const outDir = path.resolve(process.cwd(), "public", "icons");
-fs.mkdirSync(outDir, { recursive: true });
+const logoPath = path.join(outDir, "logo.png");
+
+if (!fs.existsSync(logoPath)) {
+  throw new Error("Missing public/icons/logo.png source logo asset");
+}
+
+const logo = decodePng(fs.readFileSync(logoPath));
+const regularCrop = Math.round(logo.width * 0.2344); // mark + glow margin
+const maskableCrop = Math.round(logo.width * 0.28); // extra safe-zone padding
 
 const targets = [
-  { name: "icon-192.png", size: 192, maskable: false },
-  { name: "icon-512.png", size: 512, maskable: false },
-  { name: "icon-maskable-512.png", size: 512, maskable: true },
-  { name: "apple-touch-icon.png", size: 180, maskable: false },
+  { name: "icon-192.png", size: 192, cropSize: regularCrop },
+  { name: "icon-512.png", size: 512, cropSize: regularCrop },
+  { name: "icon-maskable-512.png", size: 512, cropSize: maskableCrop },
+  { name: "apple-touch-icon.png", size: 180, cropSize: regularCrop },
 ];
 
 for (const target of targets) {
-  const png = renderIcon(target.size, target.maskable);
+  const png = renderIconFromLogo(logo, target.cropSize, target.size);
   fs.writeFileSync(path.join(outDir, target.name), png);
   console.log(`Generated public/icons/${target.name} (${png.length} bytes)`);
 }

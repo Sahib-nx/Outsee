@@ -16,6 +16,54 @@ Performance is a permanent engineering requirement for Outsee.
 | Navigation feedback          | Immediate (< 100 ms) | Persistent layouts, `<Link prefetch>`, non-blocking `loading.tsx`     |
 | Unnecessary blocking loaders | 0                    | Every route renders streamed/skeleton UI immediately                  |
 
+## Phase 7 AI Remediation: Live Nemotron & Gemini Streaming Verification (2026-12-24)
+
+Measured live against saved BYOK credentials (zero keys, prompts, or private text logged):
+
+| Provider / Config                             | HTTP | `ttfbMs` |    `ttftMs` |                            `totalMs` | `contentLen` | `reasoningLen` | `finishReason` |
+| --------------------------------------------- | ---: | -------: | ----------: | -----------------------------------: | -----------: | -------------: | -------------- |
+| Nemotron **BEFORE** (default thinking ON)     |  200 |    `417` |      `null` | `4,403` (prior run timed out @ 25 s) |      **`0`** |          `657` | `length`       |
+| Nemotron **AFTER** (`enable_thinking: false`) |  200 |    `588` |   **`588`** |            **`1,003`** (4.4× faster) |     **`58`** |            `0` | `stop`         |
+| Gemini (`gemini-3.5-flash-lite`)              |  200 |  `1,032` | **`1,033`** |                          **`1,092`** |     **`52`** |              — | `stop`         |
+
+- **Bundle snapshot**: `JS_CHUNKS: 47` (`1606.4 KB` raw / `498.5 KB` gz), `CSS_CHUNKS: 3` (`69.6 KB` raw / `14.1 KB` gz), `LEAFLET_CHUNKS: 1` (`43.2 KB` gz lazy), `SECRET_NAME_HITS: 0`, `SECRET_VAL_LEAKS: 0`.
+- **Production dependency audit**: `npm audit --omit=dev` → **`found 0 vulnerabilities`**.
+
+## Deep Performance Audit & Optimization (2026-12-24)
+
+### Key Measured Improvements (Mumbai `ap-south-1`)
+
+- **AI Context Builder (`src/lib/ai/context-builder.ts`)**: Eliminated sequential waterfalls (`outing` → `group_members` → planning/expenses → `messages`) by executing outing lookup + recent messages concurrently and switching to `getOutingExpensesWithMembers`. Measured **`2,320 ms` → `1,268 ms` (`-1,052 ms` saved per AI request)**.
+- **AI Stream Route (`src/app/api/ai/stream/route.ts`)**: Parallelized `user_ai_preferences`, `conversations`, and `ai_conversations` checks and reused prefetched credentials on group requests (`-1` redundant DB round-trip).
+- **Outing Detail & Expenses** (prior step, re-confirmed): `getOutingDetail` `798 ms` → `434 ms` (`-364 ms`); `expenses` `628 ms` → `328 ms` (`-300 ms`).
+- **Request-Scoped Deduplication (`React.cache`)**: Wrapped `getGroupMemberOptions`, `getGroupAiSettings`, and `getGroupDetail` alongside existing `getCurrentUser` and `getMyProfile` (strictly per-request, zero cross-user leakage).
+- **Chat Keystroke Re-renders**: Memoized `renderedMessages` in `ChatRoom` with ref-backed stable handlers so typing in the composer or toggling composer panels skips re-rendering unchanged message bubbles, `AudioPlayer`s, and suggestion regex scans.
+- **Image CLS & Intrinsic Dimensions**: Added explicit `width`/`height` (`32`/`40`/`64`) and optional `eager` prop on `Avatar` (enabled on header/sidebar avatars in `AppShell`); added `min-h-[120px] bg-surface-muted` reservation on shared chat images.
+- **Optimistic UI**: Added instant optimistic state + rollback on failure to `FoodPanel` (purchase toggle) and `TasksPanel` (status change), matching existing optimistic `ChecklistsPanel` and `ChatRoom` reactions.
+- **Database Index Migration**: Authored additive, reversible [`supabase/migrations/20261224000009_performance_indexes.sql`](../supabase/migrations/20261224000009_performance_indexes.sql) covering 6 missing filter/sort indexes (authored locally; not yet applied on Mumbai; `EXPLAIN ANALYZE` requires direct Postgres access).
+- **Final Bundle Snapshot**: `JS_CHUNKS: 47` (`1595.1 KB` raw / `494.8 KB` gz), `CSS_CHUNKS: 3` (`69.6 KB` raw / `14.1 KB` gz), `LEAFLET_CHUNKS: 1` (`43.2 KB` gz lazy), `SECRET_NAME_HITS: 0`, `SECRET_VAL_LEAKS: 0`.
+- **Dependencies**: 15 lean runtime packages; zero bloat libraries added.
+
+## Outing Section Navigation & First-Load Optimization (2026-12-24)
+
+### Measured Root Causes & Before/After Timings (Mumbai `ap-south-1`)
+
+| Metric / Section                                             |                            Before (Measured) |                                                                After (Measured / Architecture) |
+| ------------------------------------------------------------ | -------------------------------------------: | ---------------------------------------------------------------------------------------------: |
+| `getOutingDetail` (3-run warm avg)                           |                 `798 ms` (`[842, 742, 811]`) |                                   **`434 ms`** (`[414, 454, 434]`, **`-364 ms`** / 46% faster) |
+| Fixed RSC overhead per tab click                             | `948 ms` (`auth` + 2-step `getOutingDetail`) |                    **`0 ms`** on tab switch (client-cached workspace + `history.replaceState`) |
+| `expenses` query batch                                       |     `628 ms` (sequential members → 4 tables) |                             **`328 ms`** parallel (`-300 ms` cold; **`0 ms`** warm via bundle) |
+| `checklists` / `equipment` / `food` / `tasks` / `map` switch |       `1,263–1,280 ms` + full `<Skeleton />` |                  **Instant** after single idle `bundle` (`1,170 ms` once for all 13 DB tables) |
+| `weather` switch                                             |  `1,926 ms` (blocks on Open-Meteo `978 ms`+) | **Instant** deterministic insights; live Open-Meteo streams asynchronously (10 min client TTL) |
+| `chat` switch                                                | Prefetched via header `<Link prefetch>` only |           Prefetched on hover/focus + kept mounted (`hidden`) so Realtime/scroll/draft persist |
+
+### Bundle Footprint After Code-Splitting Outing Panels
+
+- **Total JS across 46 build chunks**: `1556.1 KB` raw / `481.8 KB` gz (vs 38 chunks / `458.9 KB` gz prior — split into 8 additional lazy chunks so Overview does not load Map, Weather, Chat, Expenses, Checklists, Equipment, Food, or Tasks upfront).
+- **Isolated lazy Leaflet chunk** (`chunks/2bldlnh90wdlh.js`): `147.6 KB` raw / `43.2 KB` gz (unchanged).
+- **Total CSS across 3 chunks**: `69.2 KB` raw / `14.0 KB` gz.
+- **Secret scan**: `SECRET_NAME_HITS: 0`, `SECRET_VAL_LEAKS: 0`.
+
 ## Comprehensive UX, Invitation Delivery, Avatar, Sign-Out & Voice Hold-to-Delete Remediation (2026-12-24)
 
 ### Bundle Footprint

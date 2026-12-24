@@ -41,7 +41,7 @@ describe("Phase 7 security & privacy regressions", () => {
     expect(sw).toContain("function isSafeRelativePath(value)");
     expect(sw).toContain('!value.startsWith("//")');
     expect(sw).toContain('!value.includes("\\\\")');
-    expect(sw).toContain('const CACHE_VERSION = "outsee-static-v2";');
+    expect(sw).toContain('const CACHE_VERSION = "outsee-static-v3";');
     for (const prefix of [
       "/dashboard",
       "/groups",

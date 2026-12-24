@@ -10,6 +10,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { toast } from "@/components/ui/toast";
+import { useOutingWorkspace } from "@/features/outings/components/outing-workspace-context";
 import { addFoodItemAction, toggleFoodPurchasedAction } from "@/features/planning/actions";
 import type { FoodItemView, PlanningMemberOption } from "@/features/planning/queries";
 
@@ -23,19 +24,37 @@ export function FoodPanel({
   members: PlanningMemberOption[];
 }) {
   const router = useRouter();
+  const workspace = useOutingWorkspace();
+  const refresh = React.useCallback(() => {
+    if (workspace) {
+      void workspace.refreshSection("food", { alsoInvalidate: ["overview"] });
+    } else {
+      router.refresh();
+    }
+  }, [workspace, router]);
   const [state, action, isPending] = React.useActionState(addFoodItemAction, null);
+  React.useEffect(() => {
+    if (state?.ok) refresh();
+  }, [state, refresh]);
   const [busyId, setBusyId] = React.useState<string | null>(null);
+  const [optimisticPurchased, setOptimisticPurchased] = React.useState<Record<string, boolean>>({});
 
   const handleToggle = async (id: string, next: boolean) => {
+    setOptimisticPurchased((prev) => ({ ...prev, [id]: next }));
     setBusyId(id);
     const res = await toggleFoodPurchasedAction(id, outingId, next);
     setBusyId(null);
     if (!res.ok) {
+      setOptimisticPurchased((prev) => {
+        const copy = { ...prev };
+        delete copy[id];
+        return copy;
+      });
       toast.error(res.error);
       return;
     }
     toast.success(next ? "Marked as purchased." : "Marked as needed.");
-    router.refresh();
+    refresh();
   };
 
   return (
@@ -118,46 +137,55 @@ export function FoodPanel({
         </Card>
       ) : (
         <ul className="divide-y divide-border rounded-xl border border-border bg-surface">
-          {items.map((item) => (
-            <li key={item.id} className="flex items-start justify-between gap-3 px-4 py-3">
-              <button
-                type="button"
-                disabled={busyId === item.id}
-                onClick={() => handleToggle(item.id, !item.isPurchased)}
-                className="flex min-w-0 flex-1 items-start gap-2.5 text-left"
-              >
-                {item.isPurchased ? (
-                  <CheckSquare className="mt-0.5 h-4 w-4 shrink-0 text-accent" aria-hidden="true" />
-                ) : (
-                  <Square className="mt-0.5 h-4 w-4 shrink-0 text-ink-subtle" aria-hidden="true" />
-                )}
-                <div className="min-w-0 space-y-0.5">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span
-                      className={`text-sm font-medium ${
-                        item.isPurchased ? "text-ink-muted line-through" : "text-ink"
-                      }`}
-                    >
-                      {item.name}
-                    </span>
-                    {item.quantityLabel ? (
-                      <Badge variant="outline">{item.quantityLabel}</Badge>
-                    ) : null}
-                    <Badge variant="default" className="capitalize">
-                      {item.category}
-                    </Badge>
+          {items.map((item) => {
+            const isPurchased = optimisticPurchased[item.id] ?? item.isPurchased;
+            return (
+              <li key={item.id} className="flex items-start justify-between gap-3 px-4 py-3">
+                <button
+                  type="button"
+                  disabled={busyId === item.id}
+                  onClick={() => handleToggle(item.id, !isPurchased)}
+                  className="flex min-w-0 flex-1 items-start gap-2.5 text-left"
+                >
+                  {isPurchased ? (
+                    <CheckSquare
+                      className="mt-0.5 h-4 w-4 shrink-0 text-accent"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <Square
+                      className="mt-0.5 h-4 w-4 shrink-0 text-ink-subtle"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span
+                        className={`text-sm font-medium ${
+                          isPurchased ? "text-ink-muted line-through" : "text-ink"
+                        }`}
+                      >
+                        {item.name}
+                      </span>
+                      {item.quantityLabel ? (
+                        <Badge variant="outline">{item.quantityLabel}</Badge>
+                      ) : null}
+                      <Badge variant="default" className="capitalize">
+                        {item.category}
+                      </Badge>
+                    </div>
+                    <p className="text-xs text-ink-muted">
+                      {item.assigneeName ? `Owner: ${item.assigneeName}` : "Unassigned"}
+                      {item.dietaryNotes ? ` · ${item.dietaryNotes}` : ""}
+                      {isPurchased && item.purchasedByName
+                        ? ` · packed by ${item.purchasedByName}`
+                        : ""}
+                    </p>
                   </div>
-                  <p className="text-xs text-ink-muted">
-                    {item.assigneeName ? `Owner: ${item.assigneeName}` : "Unassigned"}
-                    {item.dietaryNotes ? ` · ${item.dietaryNotes}` : ""}
-                    {item.isPurchased && item.purchasedByName
-                      ? ` · packed by ${item.purchasedByName}`
-                      : ""}
-                  </p>
-                </div>
-              </button>
-            </li>
-          ))}
+                </button>
+              </li>
+            );
+          })}
         </ul>
       )}
     </div>

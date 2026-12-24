@@ -95,13 +95,15 @@ export async function getOutingDetail(outingId: string): Promise<OutingDetail | 
   if (!user) return null;
 
   const supabase = await createClient();
+  // Fetch outing, group name, caller's group membership role, and participants in ONE parallel round-trip
   const [initialOutingResult, participantsResult] = await Promise.all([
     supabase
       .from("outings")
       .select(
-        "id, group_id, created_by, title, description, activity_type, status, proposed_date, end_date, destination_name, destination_lat, destination_lng, cancelled_at, archived_at, created_at, updated_at, groups!inner(name)",
+        "id, group_id, created_by, title, description, activity_type, status, proposed_date, end_date, destination_name, destination_lat, destination_lng, cancelled_at, archived_at, created_at, updated_at, groups!inner(name, group_members!inner(role, user_id))",
       )
       .eq("id", outingId)
+      .eq("groups.group_members.user_id", user.id)
       .maybeSingle(),
     supabase
       .from("outing_members")
@@ -110,41 +112,61 @@ export async function getOutingDetail(outingId: string): Promise<OutingDetail | 
       .order("created_at", { ascending: true }),
   ]);
 
-  let outingResult: {
-    data:
-      | (Omit<
-          NonNullable<typeof initialOutingResult.data>,
-          "destination_lat" | "destination_lng"
-        > & {
-          destination_lat?: number | null;
-          destination_lng?: number | null;
-        })
-      | null;
-    error: typeof initialOutingResult.error;
-  } = initialOutingResult;
+  type JoinedGroup = { name: string; group_members?: { role: GroupRole; user_id: string }[] };
+  type OutingRow = {
+    id: string;
+    group_id: string;
+    created_by: string | null;
+    title: string;
+    description: string | null;
+    activity_type: OutingActivityType;
+    status: OutingStatus;
+    proposed_date: string | null;
+    end_date: string | null;
+    destination_name: string | null;
+    destination_lat?: number | null;
+    destination_lng?: number | null;
+    cancelled_at: string | null;
+    archived_at: string | null;
+    created_at: string;
+    updated_at: string;
+    groups: JoinedGroup;
+  };
+
+  let outingRow: OutingRow | null = initialOutingResult.data as unknown as OutingRow | null;
+  let outingErr = initialOutingResult.error;
 
   // Preserve Phase 1-5 outing detail pages if migration 000007 is not yet applied
-  if (initialOutingResult.error?.code === "42703") {
-    outingResult = await supabase
+  if (outingErr?.code === "42703") {
+    const legacy = await supabase
       .from("outings")
       .select(
-        "id, group_id, created_by, title, description, activity_type, status, proposed_date, end_date, destination_name, cancelled_at, archived_at, created_at, updated_at, groups!inner(name)",
+        "id, group_id, created_by, title, description, activity_type, status, proposed_date, end_date, destination_name, cancelled_at, archived_at, created_at, updated_at, groups!inner(name, group_members!inner(role, user_id))",
       )
       .eq("id", outingId)
+      .eq("groups.group_members.user_id", user.id)
       .maybeSingle();
+    outingRow = legacy.data as unknown as OutingRow | null;
+    outingErr = legacy.error;
   }
 
-  if (outingResult.error || !outingResult.data) return null;
+  if (outingErr || !outingRow) return null;
 
-  const outing = outingResult.data;
-  const { data: membership } = await supabase
-    .from("group_members")
-    .select("role")
-    .eq("group_id", outing.group_id)
-    .eq("user_id", user.id)
-    .maybeSingle();
+  const outing = outingRow;
+  let myGroupRole: GroupRole | null =
+    outing.groups?.group_members?.find((m) => m.user_id === user.id)?.role ?? null;
 
-  if (!membership) return null;
+  // Defensive fallback if nested filter ever returns empty despite RLS access
+  if (!myGroupRole) {
+    const { data: membership } = await supabase
+      .from("group_members")
+      .select("role")
+      .eq("group_id", outing.group_id)
+      .eq("user_id", user.id)
+      .maybeSingle();
+    if (!membership) return null;
+    myGroupRole = membership.role;
+  }
 
   const participants = (participantsResult.data ?? []).map((row) => {
     const profile = row.profiles as unknown as {
@@ -161,13 +183,12 @@ export async function getOutingDetail(outingId: string): Promise<OutingDetail | 
     };
   });
 
-  const group = outing.groups as unknown as { name: string };
   const myParticipant = participants.find((p) => p.userId === user.id);
 
   return {
     id: outing.id,
     groupId: outing.group_id,
-    groupName: group?.name ?? "Group",
+    groupName: outing.groups?.name ?? "Group",
     createdBy: outing.created_by,
     title: outing.title,
     description: outing.description,
@@ -182,7 +203,7 @@ export async function getOutingDetail(outingId: string): Promise<OutingDetail | 
     archivedAt: outing.archived_at,
     createdAt: outing.created_at,
     updatedAt: outing.updated_at,
-    myGroupRole: membership.role,
+    myGroupRole,
     myRsvp: myParticipant?.rsvpStatus ?? null,
     participants,
   };

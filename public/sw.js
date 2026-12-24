@@ -5,11 +5,10 @@
  * - Use stale-while-revalidate strictly for immutable static images/icons/fonts/hashed assets.
  */
 
-const CACHE_VERSION = "outsee-static-v2";
+const CACHE_VERSION = "outsee-static-v3";
 const OFFLINE_URL = "/offline";
 const PRECACHE_ASSETS = [
   OFFLINE_URL,
-  "/icons/icon.svg",
   "/icons/icon-192.png",
   "/icons/icon-512.png",
 ];

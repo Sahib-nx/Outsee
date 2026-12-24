@@ -4,6 +4,7 @@ interface AvatarProps {
   src?: string | null;
   name: string;
   size?: "sm" | "md" | "lg";
+  eager?: boolean;
   className?: string;
 }
 
@@ -13,9 +14,16 @@ const SIZE_CLASSES = {
   lg: "h-16 w-16 text-lg",
 };
 
-export function Avatar({ src, name, size = "md", className }: AvatarProps) {
+const SIZE_PX = {
+  sm: 32,
+  md: 40,
+  lg: 64,
+};
+
+export function Avatar({ src, name, size = "md", eager = false, className }: AvatarProps) {
   // Allow HTTPS/HTTP remote avatars and local blob: object URLs for immediate upload previews.
   const safeSrc = src && (/^https?:\/\//i.test(src) || /^blob:/i.test(src)) ? src : null;
+  const px = SIZE_PX[size];
 
   return (
     <span
@@ -31,7 +39,9 @@ export function Avatar({ src, name, size = "md", className }: AvatarProps) {
         <img
           src={safeSrc}
           alt={name}
-          loading="lazy"
+          width={px}
+          height={px}
+          loading={eager ? "eager" : "lazy"}
           decoding="async"
           referrerPolicy="no-referrer"
           className="h-full w-full object-cover"

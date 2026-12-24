@@ -10,6 +10,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { toast } from "@/components/ui/toast";
+import { useOutingWorkspace } from "@/features/outings/components/outing-workspace-context";
 import {
   deleteExpenseAction,
   recordExpenseAction,
@@ -37,7 +38,18 @@ export function ExpensesPanel({
   isAdmin: boolean;
 }) {
   const router = useRouter();
+  const workspace = useOutingWorkspace();
+  const refresh = React.useCallback(() => {
+    if (workspace) {
+      void workspace.refreshSection("expenses", { alsoInvalidate: ["overview"] });
+    } else {
+      router.refresh();
+    }
+  }, [workspace, router]);
   const [state, action, isPending] = React.useActionState(recordExpenseAction, null);
+  React.useEffect(() => {
+    if (state?.ok) refresh();
+  }, [state, refresh]);
   const [amountInput, setAmountInput] = React.useState("");
   const [splitMethod, setSplitMethod] = React.useState<ExpenseSplitMethod>("equal");
   const [multiPayer, setMultiPayer] = React.useState(false);
@@ -99,7 +111,7 @@ export function ExpensesPanel({
       toast.error(res.error);
     } else {
       toast.success("Settlement recorded.");
-      router.refresh();
+      refresh();
     }
   };
 
@@ -114,7 +126,7 @@ export function ExpensesPanel({
       toast.error(res.error);
     } else {
       toast.success("Settlement voided.");
-      router.refresh();
+      refresh();
     }
   };
 
@@ -129,7 +141,7 @@ export function ExpensesPanel({
       toast.error(res.error);
     } else {
       toast.success("Expense deleted.");
-      router.refresh();
+      refresh();
     }
   };
 

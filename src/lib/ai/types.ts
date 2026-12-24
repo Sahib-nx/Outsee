@@ -7,6 +7,7 @@ export type AiErrorCode =
   | "provider_unavailable"
   | "timeout"
   | "bad_request"
+  | "empty_response"
   | "unknown";
 
 export class AiProviderError extends Error {

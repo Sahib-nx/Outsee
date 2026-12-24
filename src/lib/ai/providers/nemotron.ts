@@ -8,8 +8,43 @@ import {
 
 const NVIDIA_ENDPOINT = "https://integrate.api.nvidia.com/v1/chat/completions";
 
-function mapNemotronError(status: number): AiProviderError {
-  if (status === 401 || status === 403) {
+interface NemotronSseChunk {
+  error?: { message?: string; code?: string | number; type?: string };
+  choices?: {
+    finish_reason?: string | null;
+    delta?: {
+      content?: string | null;
+      reasoning_content?: string | null;
+    };
+  }[];
+  usage?: {
+    prompt_tokens?: number;
+    completion_tokens?: number;
+  };
+}
+
+function parseProviderErrorMessage(bodyText: string): string {
+  if (!bodyText) return "";
+  try {
+    const parsed = JSON.parse(bodyText) as {
+      error?: { message?: string } | string;
+      message?: string;
+      detail?: string;
+    };
+    if (typeof parsed.error === "string") return parsed.error;
+    return parsed.error?.message ?? parsed.message ?? parsed.detail ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function mapNemotronError(status: number, bodyText = ""): AiProviderError {
+  const detail = parseProviderErrorMessage(bodyText);
+  if (
+    status === 401 ||
+    status === 403 ||
+    /invalid.{0,12}(api.?key|token)|unauthorized/i.test(detail)
+  ) {
     return new AiProviderError(
       "invalid_key",
       "nemotron",
@@ -29,7 +64,9 @@ function mapNemotronError(status: number): AiProviderError {
     return new AiProviderError(
       "bad_request",
       "nemotron",
-      "NVIDIA rejected the selected model or request. Verify your model in AI Settings.",
+      detail
+        ? `NVIDIA rejected the request: ${detail.slice(0, 140)}`
+        : "NVIDIA rejected the selected model or request. Verify your model in AI Settings.",
       status,
     );
   }
@@ -59,20 +96,39 @@ export const nemotronAdapter: AiProviderAdapter = {
         body: JSON.stringify({
           model,
           messages: [{ role: "user", content: "Reply with OK" }],
-          max_tokens: 8,
+          max_tokens: 16,
+          temperature: 0,
           stream: false,
+          // Disable extended reasoning so Nemotron answers directly within the small probe budget
+          chat_template_kwargs: { enable_thinking: false },
         }),
         signal,
       });
 
       if (!res.ok) {
-        const err = mapNemotronError(res.status);
+        const errBody = await res.text().catch(() => "");
+        const err = mapNemotronError(res.status, errBody);
         return { ok: false, errorCode: err.code, message: err.message };
       }
 
       const data = (await res.json()) as {
+        choices?: {
+          message?: { content?: string | null; reasoning_content?: string | null };
+          finish_reason?: string | null;
+        }[];
         usage?: { prompt_tokens?: number; completion_tokens?: number };
       };
+
+      const content = data.choices?.[0]?.message?.content?.trim() ?? "";
+      if (!content) {
+        return {
+          ok: false,
+          errorCode: "empty_response",
+          message:
+            "NVIDIA responded without assistant answer content (possible reasoning-only output). Try testing again or verify the model.",
+        };
+      }
+
       return {
         ok: true,
         usage: {
@@ -112,6 +168,8 @@ export const nemotronAdapter: AiProviderAdapter = {
           temperature: 0.7,
           stream: true,
           stream_options: { include_usage: true },
+          // Disable extended Chain-of-Thought thinking for responsive conversational chat
+          chat_template_kwargs: { enable_thinking: false },
         }),
         signal: params.signal,
       });
@@ -131,7 +189,8 @@ export const nemotronAdapter: AiProviderAdapter = {
     }
 
     if (!res.ok || !res.body) {
-      throw mapNemotronError(res.status);
+      const errBody = await res.text().catch(() => "");
+      throw mapNemotronError(res.status, errBody);
     }
 
     const reader = res.body.getReader();
@@ -145,8 +204,57 @@ export const nemotronAdapter: AiProviderAdapter = {
     const stream = new ReadableStream<string>({
       async start(controller) {
         let buffer = "";
+        let emittedContent = false;
+        let sawReasoning = false;
+        let sawDone = false;
+
+        const processLine = (rawLine: string) => {
+          const line = rawLine.trim();
+          if (!line || line.startsWith(":") || !line.startsWith("data:")) return;
+          const payload = line.slice(5).trim();
+          if (!payload) return;
+          if (payload === "[DONE]") {
+            sawDone = true;
+            return;
+          }
+
+          let parsed: NemotronSseChunk;
+          try {
+            parsed = JSON.parse(payload) as NemotronSseChunk;
+          } catch {
+            // Skip partial or malformed SSE JSON frame safely
+            return;
+          }
+
+          if (parsed.error) {
+            throw new AiProviderError(
+              "provider_unavailable",
+              "nemotron",
+              parsed.error.message?.slice(0, 140) || "NVIDIA NIM returned a streaming error.",
+            );
+          }
+
+          if (parsed.usage) {
+            finalUsage.inputTokens = parsed.usage.prompt_tokens ?? finalUsage.inputTokens;
+            finalUsage.outputTokens = parsed.usage.completion_tokens ?? finalUsage.outputTokens;
+          }
+
+          const choice = parsed.choices?.[0];
+          const reasoningDelta = choice?.delta?.reasoning_content;
+          if (reasoningDelta) {
+            // Deliberately keep reasoning tokens separate; never leak or persist as assistant reply
+            sawReasoning = true;
+          }
+
+          const contentDelta = choice?.delta?.content;
+          if (typeof contentDelta === "string" && contentDelta.length > 0) {
+            emittedContent = true;
+            controller.enqueue(contentDelta);
+          }
+        };
+
         try {
-          while (true) {
+          while (!sawDone) {
             const { value, done } = await reader.read();
             if (done) break;
             buffer += decoder.decode(value, { stream: true });
@@ -154,29 +262,40 @@ export const nemotronAdapter: AiProviderAdapter = {
             buffer = lines.pop() ?? "";
 
             for (const line of lines) {
-              if (!line.startsWith("data:")) continue;
-              const payload = line.slice(5).trim();
-              if (!payload || payload === "[DONE]") continue;
-              try {
-                const parsed = JSON.parse(payload) as {
-                  choices?: { delta?: { content?: string | null } }[];
-                  usage?: { prompt_tokens?: number; completion_tokens?: number };
-                };
-                const delta = parsed.choices?.[0]?.delta?.content;
-                if (delta) controller.enqueue(delta);
-                if (parsed.usage) {
-                  finalUsage.inputTokens = parsed.usage.prompt_tokens ?? finalUsage.inputTokens;
-                  finalUsage.outputTokens =
-                    parsed.usage.completion_tokens ?? finalUsage.outputTokens;
-                }
-              } catch {
-                // Skip malformed SSE chunk safely
-              }
+              processLine(line);
+              if (sawDone) break;
             }
           }
+
+          // Flush trailing decoder bytes and any final buffered SSE line without newline
+          buffer += decoder.decode();
+          if (buffer.trim() && !sawDone) {
+            processLine(buffer);
+          }
+
+          if (!emittedContent) {
+            throw new AiProviderError(
+              "empty_response",
+              "nemotron",
+              sawReasoning
+                ? "NVIDIA Nemotron used its token budget on reasoning without returning an answer. Please retry with a shorter prompt."
+                : "NVIDIA Nemotron returned an empty response. Please retry.",
+            );
+          }
+
           controller.close();
         } catch (err) {
-          controller.error(err);
+          if (err instanceof Error && err.name === "AbortError") {
+            controller.error(
+              new AiProviderError(
+                "timeout",
+                "nemotron",
+                "NVIDIA Nemotron request was cancelled or timed out.",
+              ),
+            );
+          } else {
+            controller.error(err);
+          }
         } finally {
           resolveUsage(finalUsage);
         }

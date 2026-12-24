@@ -1,3 +1,4 @@
+import { cache } from "react";
 import { isSupabaseConfigured } from "@/lib/env";
 import { createClient, getCurrentUser } from "@/lib/supabase/server";
 import { isValidUuid } from "@/lib/utils";
@@ -156,7 +157,7 @@ export async function getMyPendingInvitations(limit = 20): Promise<PendingInvita
   });
 }
 
-export async function getGroupDetail(groupId: string): Promise<GroupDetail | null> {
+export const getGroupDetail = cache(async (groupId: string): Promise<GroupDetail | null> => {
   if (!isSupabaseConfigured() || !isValidUuid(groupId)) return null;
   const user = await getCurrentUser();
   if (!user) return null;
@@ -258,4 +259,4 @@ export async function getGroupDetail(groupId: string): Promise<GroupDetail | nul
     pendingInvites,
     recentInvites,
   };
-}
+});

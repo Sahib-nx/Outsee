@@ -10,6 +10,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { toast } from "@/components/ui/toast";
+import { useOutingWorkspace } from "@/features/outings/components/outing-workspace-context";
 import { addEquipmentItemAction, updateEquipmentStatusAction } from "@/features/planning/actions";
 import type { EquipmentView, PlanningMemberOption } from "@/features/planning/queries";
 import type { EquipmentStatus } from "@/types/database";
@@ -24,7 +25,18 @@ export function EquipmentPanel({
   members: PlanningMemberOption[];
 }) {
   const router = useRouter();
+  const workspace = useOutingWorkspace();
+  const refresh = React.useCallback(() => {
+    if (workspace) {
+      void workspace.refreshSection("equipment", { alsoInvalidate: ["overview", "weather"] });
+    } else {
+      router.refresh();
+    }
+  }, [workspace, router]);
   const [state, action, isPending] = React.useActionState(addEquipmentItemAction, null);
+  React.useEffect(() => {
+    if (state?.ok) refresh();
+  }, [state, refresh]);
   const [busyId, setBusyId] = React.useState<string | null>(null);
   const missingEssentials = items.filter(
     (i) => i.isEssential && !i.assignedTo && i.status === "needed",
@@ -42,7 +54,7 @@ export function EquipmentPanel({
       return;
     }
     toast.success("Equipment updated.");
-    router.refresh();
+    refresh();
   };
 
   return (

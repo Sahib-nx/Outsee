@@ -39,6 +39,7 @@ import {
   type TravelMode,
 } from "@/features/intelligence/routing";
 import { STOP_TYPE_LABELS } from "@/features/intelligence/schemas";
+import { useOutingWorkspace } from "@/features/outings/components/outing-workspace-context";
 import type { OutingStopType } from "@/types/database";
 
 // Strictly lazy-load Leaflet only when the user opts to open the interactive map
@@ -101,6 +102,14 @@ export function MapTravelPanel({
   isAdmin,
 }: MapTravelPanelProps) {
   const router = useRouter();
+  const workspace = useOutingWorkspace();
+  const refreshStops = React.useCallback(() => {
+    if (workspace) {
+      void workspace.refreshSection("map");
+    } else {
+      router.refresh();
+    }
+  }, [workspace, router]);
   const [showMap, setShowMap] = React.useState(false);
 
   // Optimistic local overrides keyed by stop id so edits reflect instantly on markers/routes
@@ -338,7 +347,7 @@ export function MapTravelPanel({
     setStopNotes("");
     setRoute(null);
     setFeedback({ ok: true, text: "Stop saved." });
-    router.refresh();
+    refreshStops();
   };
 
   const handleSaveStopEdit = async (e: React.FormEvent, stop: OutingStopView) => {
@@ -383,7 +392,7 @@ export function MapTravelPanel({
     setStopOverrides((prev) => ({ ...prev, [stop.id]: updatedStop }));
     setEditingStopId(null);
     setFeedback({ ok: true, text: "Stop updated." });
-    router.refresh();
+    refreshStops();
 
     // Refresh displayed route automatically so map polyline & ETA never go stale
     if (route?.status === "ok") {
@@ -414,7 +423,7 @@ export function MapTravelPanel({
         setRoute(null);
       }
     }
-    router.refresh();
+    refreshStops();
   };
 
   return (

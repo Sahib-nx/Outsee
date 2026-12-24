@@ -2,6 +2,7 @@ import {
   calculateOutingBalances,
   type OutingBalanceSummary,
 } from "@/features/expenses/calculations";
+import { getGroupMemberOptions, type PlanningMemberOption } from "@/features/planning/queries";
 import { isSupabaseConfigured } from "@/lib/env";
 import { createClient } from "@/lib/supabase/server";
 import { isValidUuid } from "@/lib/utils";
@@ -49,13 +50,40 @@ export async function getOutingExpensesData(
   outingId: string,
   memberIds: string[],
 ): Promise<OutingExpensesData> {
-  const emptySummary = calculateOutingBalances({ memberIds, expenses: [], settlements: [] });
+  const result = await getOutingExpensesInternal(outingId, async () => memberIds);
+  return result.expensesData;
+}
+
+/**
+ * Fetches group member options and all 4 expense/settlement tables in a single parallel batch,
+ * eliminating the sequential member-lookup waterfall.
+ */
+export async function getOutingExpensesWithMembers(
+  outingId: string,
+  groupId: string,
+): Promise<{ members: PlanningMemberOption[]; expensesData: OutingExpensesData }> {
+  let members: PlanningMemberOption[] = [];
+  const result = await getOutingExpensesInternal(outingId, async () => {
+    members = await getGroupMemberOptions(groupId);
+    return members.map((m) => m.userId);
+  });
+  return { members, expensesData: result.expensesData };
+}
+
+async function getOutingExpensesInternal(
+  outingId: string,
+  loadMemberIds: () => Promise<string[]>,
+): Promise<{ expensesData: OutingExpensesData }> {
+  const emptySummary = calculateOutingBalances({ memberIds: [], expenses: [], settlements: [] });
   if (!isSupabaseConfigured() || !isValidUuid(outingId)) {
-    return { expenses: [], settlements: [], summary: emptySummary, currencyCode: "INR" };
+    return {
+      expensesData: { expenses: [], settlements: [], summary: emptySummary, currencyCode: "INR" },
+    };
   }
 
   const supabase = await createClient();
-  const [expRes, payersRes, sharesRes, settlementsRes] = await Promise.all([
+  const [memberIds, expRes, payersRes, sharesRes, settlementsRes] = await Promise.all([
+    loadMemberIds(),
     supabase
       .from("outing_expenses")
       .select(
@@ -152,9 +180,11 @@ export async function getOutingExpensesData(
   });
 
   return {
-    expenses,
-    settlements,
-    summary,
-    currencyCode: expenses[0]?.currencyCode ?? "INR",
+    expensesData: {
+      expenses,
+      settlements,
+      summary,
+      currencyCode: expenses[0]?.currencyCode ?? "INR",
+    },
   };
 }

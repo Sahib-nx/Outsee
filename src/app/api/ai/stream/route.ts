@@ -52,12 +52,38 @@ export async function POST(req: Request) {
     return Response.json({ error: "Server AI storage is not configured." }, { status: 503 });
   }
 
-  const { data: prefs } = await supabase
-    .from("user_ai_preferences")
-    .select("default_provider, gemini_model, nemotron_model, personality")
-    .eq("user_id", user.id)
-    .maybeSingle();
+  // Parallelize independent lookups (prefs, group conversation, personal conversation ownership)
+  if (parsed.data.mode === "group" && !parsed.data.groupConversationId) {
+    return Response.json(
+      { error: "Group conversation ID is required for group AI requests." },
+      { status: 400 },
+    );
+  }
 
+  const [prefsRes, groupConvRes, personalConvRes] = await Promise.all([
+    supabase
+      .from("user_ai_preferences")
+      .select("default_provider, gemini_model, nemotron_model, personality")
+      .eq("user_id", user.id)
+      .maybeSingle(),
+    parsed.data.mode === "group" && parsed.data.groupConversationId
+      ? supabase
+          .from("conversations")
+          .select("id, group_id")
+          .eq("id", parsed.data.groupConversationId)
+          .maybeSingle()
+      : Promise.resolve({ data: null }),
+    parsed.data.mode === "personal" && parsed.data.aiConversationId
+      ? supabase
+          .from("ai_conversations")
+          .select("id")
+          .eq("id", parsed.data.aiConversationId)
+          .eq("user_id", user.id)
+          .maybeSingle()
+      : Promise.resolve({ data: null }),
+  ]);
+
+  const prefs = prefsRes.data;
   const provider = parsed.data.provider ?? prefs?.default_provider ?? "gemini";
   const model =
     parsed.data.model ??
@@ -67,20 +93,10 @@ export async function POST(req: Request) {
   let personality = parsed.data.personality ?? prefs?.personality ?? "balanced";
 
   // Enforce group AI settings separately from personal preferences when mode === "group"
+  let prefetchedCred: { key_ciphertext: string; key_iv: string; key_auth_tag: string } | null =
+    null;
   if (parsed.data.mode === "group") {
-    if (!parsed.data.groupConversationId) {
-      return Response.json(
-        { error: "Group conversation ID is required for group AI requests." },
-        { status: 400 },
-      );
-    }
-
-    const { data: conv } = await supabase
-      .from("conversations")
-      .select("id, group_id")
-      .eq("id", parsed.data.groupConversationId)
-      .maybeSingle();
-
+    const conv = groupConvRes.data;
     if (!conv) {
       return Response.json(
         { error: "You do not have access to this conversation." },
@@ -88,11 +104,20 @@ export async function POST(req: Request) {
       );
     }
 
-    const { data: groupAi } = await supabase
-      .from("group_ai_settings")
-      .select("personality, enabled_in_chat")
-      .eq("group_id", conv.group_id)
-      .maybeSingle();
+    const [groupAiRes, credRes] = await Promise.all([
+      supabase
+        .from("group_ai_settings")
+        .select("personality, enabled_in_chat")
+        .eq("group_id", conv.group_id)
+        .maybeSingle(),
+      admin
+        .from("ai_provider_credentials")
+        .select("key_ciphertext, key_iv, key_auth_tag")
+        .eq("user_id", user.id)
+        .eq("provider", provider)
+        .maybeSingle(),
+    ]);
+    const groupAi = groupAiRes.data;
 
     if (groupAi && !groupAi.enabled_in_chat) {
       return Response.json(
@@ -106,31 +131,36 @@ export async function POST(req: Request) {
 
     // Group personality overrides personal preference inside group conversations
     personality = groupAi?.personality ?? "balanced";
-  }
-
-  // Validate personal conversation ownership server-side before reading/writing messages
-  if (parsed.data.mode === "personal" && parsed.data.aiConversationId) {
-    const { data: existingConv } = await supabase
-      .from("ai_conversations")
-      .select("id")
-      .eq("id", parsed.data.aiConversationId)
-      .eq("user_id", user.id)
-      .maybeSingle();
-
-    if (!existingConv) {
+    prefetchedCred = credRes.data;
+    if (!prefetchedCred) {
       return Response.json(
-        { error: "AI conversation not found or not accessible." },
-        { status: 403 },
+        {
+          errorCode: "missing_key",
+          error: `No ${provider === "gemini" ? "Gemini" : "NVIDIA Nemotron"} API key saved. Add your key in AI Settings.`,
+        },
+        { status: 400 },
       );
     }
   }
 
-  const { data: cred } = await admin
-    .from("ai_provider_credentials")
-    .select("key_ciphertext, key_iv, key_auth_tag")
-    .eq("user_id", user.id)
-    .eq("provider", provider)
-    .maybeSingle();
+  // Validate personal conversation ownership server-side before reading/writing messages
+  if (parsed.data.mode === "personal" && parsed.data.aiConversationId && !personalConvRes.data) {
+    return Response.json(
+      { error: "AI conversation not found or not accessible." },
+      { status: 403 },
+    );
+  }
+
+  const cred =
+    prefetchedCred ??
+    (
+      await admin
+        .from("ai_provider_credentials")
+        .select("key_ciphertext, key_iv, key_auth_tag")
+        .eq("user_id", user.id)
+        .eq("provider", provider)
+        .maybeSingle()
+    ).data;
 
   if (!cred) {
     return Response.json(
@@ -189,7 +219,9 @@ export async function POST(req: Request) {
     }
   }
 
-  // Load bounded history & permission-checked outing/chat context
+  // Load bounded history & permission-checked outing/chat context only when relevant
+  const needsContext = Boolean(parsed.data.outingId || parsed.data.groupConversationId);
+  const ctxStartMs = Date.now();
   const [historyRows, contextText] = await Promise.all([
     convId && parsed.data.mode === "personal"
       ? supabase
@@ -200,11 +232,14 @@ export async function POST(req: Request) {
           .order("created_at", { ascending: false })
           .limit(AI_LIMITS.maxHistoryMessages)
       : Promise.resolve({ data: [] }),
-    buildScopedOutingContext({
-      outingId: parsed.data.outingId,
-      conversationId: parsed.data.groupConversationId,
-    }),
+    needsContext
+      ? buildScopedOutingContext({
+          outingId: parsed.data.outingId,
+          conversationId: parsed.data.groupConversationId,
+        })
+      : Promise.resolve(""),
   ]);
+  const contextMs = Date.now() - ctxStartMs;
 
   const history = [...(historyRows.data ?? [])]
     .reverse()
@@ -213,6 +248,7 @@ export async function POST(req: Request) {
     history.push({ role: "user", content: parsed.data.prompt });
   }
 
+  const requestId = crypto.randomUUID().slice(0, 8);
   const systemPrompt = buildSystemPrompt(personality, contextText);
   const adapter = getAiProviderAdapter(provider);
   const timeoutController = new AbortController();
@@ -254,17 +290,31 @@ export async function POST(req: Request) {
   const outStream = new ReadableStream({
     async start(controller) {
       let fullText = "";
+      let ttftMs: number | null = null;
       const reader = streamRes.stream.getReader();
       try {
         while (true) {
           const { value, done } = await reader.read();
           if (done) break;
+          if (!value) continue;
+          if (ttftMs === null) {
+            ttftMs = Date.now() - startMs;
+          }
           fullText += value;
           controller.enqueue(encoder.encode(value));
         }
 
         const usage = await streamRes.usagePromise;
         const { cleanText, proposal } = parseActionProposal(fullText);
+
+        // NEVER persist an empty assistant message as a successful generation
+        if (!cleanText.trim()) {
+          throw new AiProviderError(
+            "empty_response",
+            provider,
+            `${provider === "nemotron" ? "NVIDIA Nemotron" : "Gemini"} returned an empty response. Please retry.`,
+          );
+        }
 
         let proposalId: string | null = null;
         if (proposal && parsed.data.outingId) {
@@ -311,6 +361,7 @@ export async function POST(req: Request) {
           });
         }
 
+        const totalMs = Date.now() - startMs;
         await recordAiUsage({
           userId: user.id,
           provider,
@@ -318,25 +369,78 @@ export async function POST(req: Request) {
           contextType: parsed.data.mode,
           inputTokens: usage.inputTokens,
           outputTokens: usage.outputTokens,
-          latencyMs: Date.now() - startMs,
+          latencyMs: totalMs,
           status: "ok",
         });
+
+        // Structured non-sensitive telemetry (NEVER logs keys, prompts, or message text)
+        if (process.env.NODE_ENV !== "test") {
+          console.info(
+            JSON.stringify({
+              event: "ai_stream_complete",
+              requestId,
+              provider,
+              model,
+              mode: parsed.data.mode,
+              contextMs,
+              ttftMs,
+              totalMs,
+              outcome: "ok",
+            }),
+          );
+        }
 
         // Append lightweight metadata marker for client to pick up conversationId / proposal
         const meta = JSON.stringify({ conversationId: convId, proposalId, proposal });
         controller.enqueue(encoder.encode(`\n\n<!--OUTSEE_META:${meta}-->`));
         controller.close();
       } catch (err) {
+        const errorCode =
+          err instanceof AiProviderError
+            ? err.code
+            : err instanceof Error
+              ? err.name
+              : "stream_error";
+        const errorMsg =
+          err instanceof AiProviderError
+            ? err.message
+            : "The AI stream ended unexpectedly. Please retry.";
+
         await recordAiUsage({
           userId: user.id,
           provider,
           model,
           contextType: parsed.data.mode,
           latencyMs: Date.now() - startMs,
-          status: "error",
-          errorCode: err instanceof Error ? err.name : "stream_error",
+          status:
+            errorCode === "timeout"
+              ? "timeout"
+              : errorCode === "rate_limited"
+                ? "rate_limited"
+                : "error",
+          errorCode,
         });
-        controller.error(err);
+
+        if (process.env.NODE_ENV !== "test") {
+          console.warn(
+            JSON.stringify({
+              event: "ai_stream_complete",
+              requestId,
+              provider,
+              model,
+              mode: parsed.data.mode,
+              contextMs,
+              ttftMs,
+              totalMs: Date.now() - startMs,
+              outcome: "error",
+              errorCode,
+            }),
+          );
+        }
+
+        const errPayload = JSON.stringify({ error: errorMsg, errorCode, provider });
+        controller.enqueue(encoder.encode(`\n\n<!--OUTSEE_ERROR:${errPayload}-->`));
+        controller.close();
       } finally {
         clearTimeout(timeoutId);
         req.signal.removeEventListener("abort", onReqAbort);
@@ -348,8 +452,10 @@ export async function POST(req: Request) {
     headers: {
       "Content-Type": "text/plain; charset=utf-8",
       "Cache-Control": "no-store, no-cache, must-revalidate",
+      "X-Accel-Buffering": "no",
       "X-Outsee-Provider": provider,
       "X-Outsee-Model": model,
+      "Server-Timing": `context;dur=${contextMs}`,
     },
   });
 }

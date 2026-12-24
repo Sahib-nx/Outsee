@@ -22,6 +22,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { toast } from "@/components/ui/toast";
+import { useOutingWorkspace } from "@/features/outings/components/outing-workspace-context";
 import {
   deleteExpenseAction,
   recordExpenseAction,
@@ -53,6 +54,14 @@ export function MobileMoneyPanel({
   isAdmin: boolean;
 }) {
   const router = useRouter();
+  const workspace = useOutingWorkspace();
+  const refresh = React.useCallback(() => {
+    if (workspace) {
+      void workspace.refreshSection("expenses", { alsoInvalidate: ["overview"] });
+    } else {
+      router.refresh();
+    }
+  }, [workspace, router]);
 
   const [detailsOpen, setDetailsOpen] = React.useState(false);
   const [actionError, setActionError] = React.useState<string | null>(null);
@@ -202,7 +211,7 @@ export function MobileMoneyPanel({
       toast.success(res.message ?? "Settlement recorded.");
       setSettleSheetOpen(false);
       setPendingSettlement(null);
-      router.refresh();
+      refresh();
     } catch {
       const message = "Could not record settlement. Please try again.";
       setActionError(message);
@@ -225,7 +234,7 @@ export function MobileMoneyPanel({
         return;
       }
       toast.success(res.message ?? "Settlement voided.");
-      router.refresh();
+      refresh();
     } catch {
       const message = "Could not void settlement. Please try again.";
       setActionError(message);
@@ -250,7 +259,7 @@ export function MobileMoneyPanel({
       }
       toast.success(res.message ?? "Expense deleted.");
       setSelectedExpenseId(null);
-      router.refresh();
+      refresh();
     } catch {
       const message = "Could not delete expense. Please try again.";
       setActionError(message);
@@ -275,7 +284,7 @@ export function MobileMoneyPanel({
       }
       toast.success(res.message ?? "Expense recorded.");
       setAddSheetOpen(false);
-      router.refresh();
+      refresh();
     } catch {
       setExpenseFormError("Could not record expense. Please try again.");
     } finally {

@@ -524,6 +524,7 @@ export async function convertMessageToAction(input: {
   title: string;
   category?: string;
   quantity?: number;
+  targetId?: string | null;
 }): Promise<ActionResult<{ redirectTab: string; message: string }>> {
   const user = await getCurrentUser();
   if (!user) return { ok: false, error: "Authentication required." };
@@ -545,14 +546,18 @@ export async function convertMessageToAction(input: {
     return { ok: false, error: "This message was already converted into that action." };
   }
 
-  let targetId: string | null = null;
+  let targetId: string | null =
+    input.targetId && isValidUuid(input.targetId) ? input.targetId : null;
   let redirectTab = "overview";
   let successMsg = "Action created.";
 
   if (parsed.data.actionType === "expense_draft") {
     // Safety rule: never auto-create financial transactions from chat messages.
+    // When called after confirmed recordExpenseAction, targetId holds the persisted expense ID.
     redirectTab = "expenses";
-    successMsg = "Expense draft linked. Confirm payers & split in the Expenses tab.";
+    successMsg = targetId
+      ? "Expense added and linked to this message."
+      : "Expense draft linked. Confirm payers & split in the Expenses tab.";
   } else if (parsed.data.actionType === "equipment_item") {
     const { data, error } = await supabase
       .from("outing_equipment_items")

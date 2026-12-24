@@ -12,6 +12,16 @@ export const aiActionProposalSchema = z.object({
   title: z.string().trim().min(2).max(140),
   category: z.string().trim().max(40).optional(),
   quantity: z.coerce.number().int().min(1).max(999).optional(),
+  amount: z.coerce.number().positive().max(10_000_000).optional(),
+  currency: z
+    .string()
+    .trim()
+    .toUpperCase()
+    .regex(/^[A-Z]{3}$/)
+    .optional(),
+  payer_name: z.string().trim().min(1).max(80).optional(),
+  description: z.string().trim().max(160).optional(),
+  missing_fields: z.array(z.enum(["amount", "payer"])).optional(),
 });
 
 export type ParsedAiActionProposal = z.infer<typeof aiActionProposalSchema>;
@@ -31,9 +41,22 @@ export function parseActionProposal(text: string): {
 
   let proposal: ParsedAiActionProposal | null = null;
   try {
-    const parsed = aiActionProposalSchema.safeParse(JSON.parse(match[1].trim()));
+    const raw = JSON.parse(match[1].trim()) as Record<string, unknown>;
+    const parsed = aiActionProposalSchema.safeParse(raw);
     if (parsed.success) {
-      proposal = parsed.data;
+      const data = parsed.data;
+      if (data.action_type === "expense_draft") {
+        const missing: ("amount" | "payer")[] = [];
+        if (data.amount === undefined) missing.push("amount");
+        if (!data.payer_name) missing.push("payer");
+        proposal = {
+          ...data,
+          currency: data.currency ?? "INR",
+          missing_fields: missing.length > 0 ? missing : undefined,
+        };
+      } else {
+        proposal = data;
+      }
     }
   } catch {
     proposal = null;

@@ -51,7 +51,7 @@ export function AppShell({ children, userDisplayName, userAvatarUrl }: AppShellP
             prefetch
             className="flex items-center gap-3 rounded-lg p-2 transition-colors hover:bg-surface-muted"
           >
-            <Avatar src={userAvatarUrl} name={userDisplayName} size="sm" />
+            <Avatar src={userAvatarUrl} name={userDisplayName} size="sm" eager />
             <div className="min-w-0 flex-1">
               <p className="truncate text-sm font-medium text-ink">{userDisplayName}</p>
               <p className="text-xs text-ink-muted">View profile</p>
@@ -75,7 +75,7 @@ export function AppShell({ children, userDisplayName, userAvatarUrl }: AppShellP
               aria-label="Open profile"
               className="rounded-full p-0.5 focus-visible:outline-2"
             >
-              <Avatar src={userAvatarUrl} name={userDisplayName} size="sm" />
+              <Avatar src={userAvatarUrl} name={userDisplayName} size="sm" eager />
             </Link>
           </div>
         </header>

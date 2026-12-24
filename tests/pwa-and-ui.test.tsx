@@ -3,6 +3,7 @@ import path from "node:path";
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import manifest from "@/app/manifest";
+import { Logo } from "@/components/layout/logo";
 import { MobileBottomNav } from "@/components/layout/nav-links";
 import { GroupCard } from "@/features/groups/components/group-card";
 import { OutingCard } from "@/features/outings/components/outing-card";
@@ -22,18 +23,35 @@ describe("PWA configuration & responsive UI components", () => {
     expect(data.icons?.some((i) => i.sizes === "512x512" && i.purpose === "maskable")).toBe(true);
   });
 
-  it("has valid generated PNG icons on disk", () => {
+  it("uses the supplied Outsee logo asset in the shared Logo component", () => {
+    render(<Logo />);
+    const logo = screen.getByRole("img", { name: "Outsee" });
+    expect(logo.getAttribute("src")).toContain("logo.png");
+    expect(logo).toHaveAttribute("width", "1536");
+    expect(logo).toHaveAttribute("height", "1024");
+  });
+
+  it("has valid generated square PNG icons on disk sourced from the supplied logo", () => {
     const pngSignature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
-    for (const file of [
-      "icon-192.png",
-      "icon-512.png",
-      "icon-maskable-512.png",
-      "apple-touch-icon.png",
-    ]) {
-      const fullPath = path.resolve(process.cwd(), "public", "icons", file);
+    const iconsDir = path.resolve(process.cwd(), "public", "icons");
+
+    const suppliedLogo = fs.readFileSync(path.join(iconsDir, "logo.png"));
+    expect(suppliedLogo.subarray(0, 8).equals(pngSignature)).toBe(true);
+    expect(suppliedLogo.readUInt32BE(16)).toBe(1536);
+    expect(suppliedLogo.readUInt32BE(20)).toBe(1024);
+
+    for (const [file, size] of [
+      ["icon-192.png", 192],
+      ["icon-512.png", 512],
+      ["icon-maskable-512.png", 512],
+      ["apple-touch-icon.png", 180],
+    ] as const) {
+      const fullPath = path.join(iconsDir, file);
       expect(fs.existsSync(fullPath)).toBe(true);
       const buf = fs.readFileSync(fullPath);
       expect(buf.subarray(0, 8).equals(pngSignature)).toBe(true);
+      expect(buf.readUInt32BE(16)).toBe(size);
+      expect(buf.readUInt32BE(20)).toBe(size);
     }
   });
 

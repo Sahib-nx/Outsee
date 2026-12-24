@@ -10,6 +10,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { toast } from "@/components/ui/toast";
+import { useOutingWorkspace } from "@/features/outings/components/outing-workspace-context";
 import {
   addChecklistItemAction,
   createChecklistAction,
@@ -30,11 +31,25 @@ export function ChecklistsPanel({
   checklists: ChecklistView[];
 }) {
   const router = useRouter();
+  const workspace = useOutingWorkspace();
+  const refresh = React.useCallback(() => {
+    if (workspace) {
+      void workspace.refreshSection("checklists", { alsoInvalidate: ["overview", "weather"] });
+    } else {
+      router.refresh();
+    }
+  }, [workspace, router]);
   const [createState, createAction, isCreating] = React.useActionState(createChecklistAction, null);
   const [itemState, addItemAction, isAddingItem] = React.useActionState(
     addChecklistItemAction,
     null,
   );
+  React.useEffect(() => {
+    if (createState?.ok) refresh();
+  }, [createState, refresh]);
+  React.useEffect(() => {
+    if (itemState?.ok) refresh();
+  }, [itemState, refresh]);
   const [busyId, setBusyId] = React.useState<string | null>(null);
   const [optimisticDone, setOptimisticDone] = React.useState<Record<string, boolean>>({});
   const [inlineError, setInlineError] = React.useState<string | null>(null);
@@ -57,7 +72,7 @@ export function ChecklistsPanel({
       toast.error(res.error);
       return;
     }
-    router.refresh();
+    refresh();
   };
 
   const handleDelete = async (itemId: string) => {
@@ -70,7 +85,7 @@ export function ChecklistsPanel({
       toast.error(res.error);
     } else {
       toast.success("Checklist item deleted.");
-      router.refresh();
+      refresh();
     }
   };
 

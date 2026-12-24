@@ -10,6 +10,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { toast } from "@/components/ui/toast";
+import { useOutingWorkspace } from "@/features/outings/components/outing-workspace-context";
 import {
   createTaskAction,
   deleteTaskAction,
@@ -33,21 +34,39 @@ export function TasksPanel({
   isAdmin: boolean;
 }) {
   const router = useRouter();
+  const workspace = useOutingWorkspace();
+  const refresh = React.useCallback(() => {
+    if (workspace) {
+      void workspace.refreshSection("tasks", { alsoInvalidate: ["overview"] });
+    } else {
+      router.refresh();
+    }
+  }, [workspace, router]);
   const [state, action, isPending] = React.useActionState(createTaskAction, null);
+  React.useEffect(() => {
+    if (state?.ok) refresh();
+  }, [state, refresh]);
   const [busyId, setBusyId] = React.useState<string | null>(null);
+  const [optimisticStatus, setOptimisticStatus] = React.useState<Record<string, TaskStatus>>({});
   const [error, setError] = React.useState<string | null>(null);
 
   const handleStatus = async (taskId: string, next: TaskStatus) => {
     setError(null);
+    setOptimisticStatus((prev) => ({ ...prev, [taskId]: next }));
     setBusyId(taskId);
     const res = await updateTaskStatusAction(taskId, outingId, next);
     setBusyId(null);
     if (!res.ok) {
+      setOptimisticStatus((prev) => {
+        const copy = { ...prev };
+        delete copy[taskId];
+        return copy;
+      });
       setError(res.error);
       toast.error(res.error);
     } else {
       toast.success(`Task marked as ${next.replace("_", " ")}.`);
-      router.refresh();
+      refresh();
     }
   };
 
@@ -61,7 +80,7 @@ export function TasksPanel({
       toast.error(res.error);
     } else {
       toast.success("Task deleted.");
-      router.refresh();
+      refresh();
     }
   };
 
@@ -156,6 +175,7 @@ export function TasksPanel({
       ) : (
         <ul className="divide-y divide-border rounded-xl border border-border bg-surface">
           {tasks.map((task) => {
+            const currentStatus = optimisticStatus[task.id] ?? task.status;
             const isAssigned = task.assignees.some((a) => a.userId === currentUserId);
             const canUpdate = isAdmin || task.createdBy === currentUserId || isAssigned;
             const canDelete = isAdmin || task.createdBy === currentUserId;
@@ -169,7 +189,7 @@ export function TasksPanel({
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span
                       className={`text-sm font-medium ${
-                        task.status === "completed" ? "text-ink-muted line-through" : "text-ink"
+                        currentStatus === "completed" ? "text-ink-muted line-through" : "text-ink"
                       }`}
                     >
                       {task.title}
@@ -203,7 +223,7 @@ export function TasksPanel({
                   <div className="w-32">
                     <Select
                       aria-label={`Status for ${task.title}`}
-                      value={task.status}
+                      value={currentStatus}
                       disabled={!canUpdate || busyId === task.id}
                       onChange={(e) => handleStatus(task.id, e.target.value as TaskStatus)}
                       className="h-8 text-xs"

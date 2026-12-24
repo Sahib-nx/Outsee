@@ -1,3 +1,4 @@
+import { cache } from "react";
 import { AI_PROVIDERS } from "@/lib/ai/constants";
 import { isEncryptionConfigured, maskApiKey } from "@/lib/ai/crypto";
 import { isSupabaseConfigured } from "@/lib/env";
@@ -121,21 +122,25 @@ export async function getUserAiSettings(): Promise<UserAiSettingsView> {
   };
 }
 
-export async function getGroupAiSettings(groupId: string): Promise<{
-  personality: AiPersonality;
-  enabledInChat: boolean;
-}> {
-  const defaults = { personality: "balanced" as AiPersonality, enabledInChat: true };
-  if (!isSupabaseConfigured()) return defaults;
-  const supabase = await createClient();
-  const { data } = await supabase
-    .from("group_ai_settings")
-    .select("personality, enabled_in_chat")
-    .eq("group_id", groupId)
-    .maybeSingle();
-  if (!data) return defaults;
-  return { personality: data.personality, enabledInChat: data.enabled_in_chat };
-}
+export const getGroupAiSettings = cache(
+  async (
+    groupId: string,
+  ): Promise<{
+    personality: AiPersonality;
+    enabledInChat: boolean;
+  }> => {
+    const defaults = { personality: "balanced" as AiPersonality, enabledInChat: true };
+    if (!isSupabaseConfigured()) return defaults;
+    const supabase = await createClient();
+    const { data } = await supabase
+      .from("group_ai_settings")
+      .select("personality, enabled_in_chat")
+      .eq("group_id", groupId)
+      .maybeSingle();
+    if (!data) return defaults;
+    return { personality: data.personality, enabledInChat: data.enabled_in_chat };
+  },
+);
 
 export async function getPersonalAiConversations() {
   if (!isSupabaseConfigured()) return [];

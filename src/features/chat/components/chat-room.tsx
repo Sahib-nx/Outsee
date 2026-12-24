@@ -45,6 +45,7 @@ import { AudioPlayer } from "@/features/chat/components/audio-player";
 import { HoldToDeleteButton } from "@/features/chat/components/hold-to-delete-button";
 import type { ChatMessageView, ConversationBundle } from "@/features/chat/queries";
 import { ALLOWED_REACTION_EMOJIS, classifyAttachment } from "@/features/chat/schemas";
+import type { PlanningMemberOption } from "@/features/planning/queries";
 import { createClient } from "@/lib/supabase/client";
 import { formatRelativeTime } from "@/lib/utils";
 
@@ -78,6 +79,7 @@ interface ChatRoomProps {
   currentUserName: string;
   outingId?: string;
   aiEnabledInChat?: boolean;
+  members?: PlanningMemberOption[];
 }
 
 export function ChatRoom({
@@ -86,6 +88,7 @@ export function ChatRoom({
   currentUserName,
   outingId,
   aiEnabledInChat = true,
+  members = [],
 }: ChatRoomProps) {
   const [messages, setMessages] = React.useState<LocalMessage[]>(initial.messages);
   const [hasMore, setHasMore] = React.useState(initial.hasMore);
@@ -651,6 +654,7 @@ export function ChatRoom({
   const handleAskAi = async () => {
     const question =
       draft.trim() || "Summarize our recent discussion, decisions, and pending items.";
+    if (askingAi) return;
     setChatError(null);
     setAskingAi(true);
     setDraft("");
@@ -664,17 +668,48 @@ export function ChatRoom({
           outingId: outingId ?? null,
           groupConversationId: initial.conversationId,
         }),
+        signal: AbortSignal.timeout(35_000),
       });
-      if (!res.ok) {
+      if (!res.ok || !res.body) {
         const err = (await res.json().catch(() => null)) as { error?: string } | null;
         setChatError(err?.error ?? "AI Companion failed to respond.");
-      } else {
-        // Consume stream so the server persists the distinguishable AI message to chat
-        await res.text();
-        pendingScrollRef.current = "smooth";
+        setDraft(question);
+        return;
       }
-    } catch {
-      setChatError("Could not reach AI Companion.");
+
+      // Read incrementally so stream errors / empty responses never masquerade as success
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let accumulated = "";
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        accumulated += decoder.decode(value, { stream: true });
+      }
+      const errMatch = accumulated.match(/<!--OUTSEE_ERROR:([\s\S]*?)-->/);
+      if (errMatch?.[1]) {
+        const parsedErr = JSON.parse(errMatch[1]) as { error?: string };
+        setChatError(parsedErr.error ?? "AI Companion returned an error. Please retry.");
+        setDraft(question);
+        return;
+      }
+      const visible = accumulated
+        .replace(/\n*<!--OUTSEE_META:[\s\S]*?-->/g, "")
+        .replace(/\n*<!--OUTSEE_ERROR:[\s\S]*?-->/g, "")
+        .trim();
+      if (!visible) {
+        setChatError("AI Companion returned an empty response. Please retry.");
+        setDraft(question);
+        return;
+      }
+      pendingScrollRef.current = "smooth";
+    } catch (err) {
+      setChatError(
+        err instanceof Error && err.name === "TimeoutError"
+          ? "AI Companion timed out. Please retry."
+          : "Could not reach AI Companion.",
+      );
+      setDraft(question);
     } finally {
       setAskingAi(false);
     }
@@ -771,6 +806,263 @@ export function ChatRoom({
     }
   };
 
+  // Ref-backed handlers + memoized message stream keep typing/composer state changes
+  // from re-rendering unchanged message bubbles, AudioPlayers, or suggestion regexes.
+  const handlersRef = React.useRef({
+    handleRetry,
+    handleCancelFailedMessage,
+    handleReaction,
+    handleDelete,
+  });
+  React.useEffect(() => {
+    handlersRef.current = {
+      handleRetry,
+      handleCancelFailedMessage,
+      handleReaction,
+      handleDelete,
+    };
+  });
+
+  const renderedMessages = React.useMemo(
+    () =>
+      messages.map((msg) => {
+        const isMine = msg.senderId === currentUserId;
+        const suggestion = outingId && !msg.deletedAt ? suggestActionFromMessage(msg.body) : null;
+
+        return (
+          <div
+            key={msg.id}
+            className={`group flex gap-2.5 ${isMine ? "flex-row-reverse" : "flex-row"}`}
+          >
+            {!isMine ? <Avatar src={msg.senderAvatarUrl} name={msg.senderName} size="sm" /> : null}
+            <div
+              className={`max-w-[82%] space-y-1 sm:max-w-[70%] ${isMine ? "items-end flex flex-col" : ""}`}
+            >
+              <div className="flex items-center gap-2 text-[11px] text-ink-muted">
+                {msg.isAi ? (
+                  <Badge variant="accent" className="text-[10px]">
+                    AI Companion
+                  </Badge>
+                ) : !isMine ? (
+                  <span className="font-medium text-ink">{msg.senderName}</span>
+                ) : null}
+                <time>{formatRelativeTime(msg.createdAt)}</time>
+                {msg.editedAt && !msg.deletedAt ? <span>(edited)</span> : null}
+              </div>
+
+              <div
+                className={`rounded-2xl px-3.5 py-2 text-sm ${
+                  isMine
+                    ? "bg-accent text-accent-ink"
+                    : "border border-border bg-surface-muted text-ink"
+                }`}
+              >
+                {msg.replyPreview ? (
+                  <div className="mb-1.5 rounded border-l-2 border-current/40 pl-2 text-xs opacity-80">
+                    <span className="font-semibold">{msg.replyPreview.senderName}: </span>
+                    {msg.replyPreview.body}
+                  </div>
+                ) : null}
+
+                {msg.deletedAt ? (
+                  <span className="italic opacity-70">Message deleted</span>
+                ) : (
+                  <>
+                    {msg.body ? (
+                      <p className="whitespace-pre-wrap break-words">{msg.body}</p>
+                    ) : null}
+                    {msg.attachments.map((att) => (
+                      <div key={att.id} className="mt-2">
+                        {att.kind === "image" && att.signedUrl ? (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img
+                            src={att.signedUrl}
+                            alt={att.fileName}
+                            loading="lazy"
+                            decoding="async"
+                            className="min-h-[120px] max-h-60 w-auto max-w-full rounded-lg bg-surface-muted object-cover"
+                          />
+                        ) : att.kind === "audio" && att.expired ? (
+                          <div className="rounded-lg border border-border bg-surface-muted/60 px-3 py-2 text-xs italic text-ink-muted">
+                            Voice message expired (48h retention).
+                          </div>
+                        ) : att.kind === "audio" && att.signedUrl ? (
+                          <AudioPlayer
+                            src={att.signedUrl}
+                            durationHint={att.durationSeconds}
+                            expiresAt={att.expiresAt}
+                          />
+                        ) : att.kind === "video" && att.signedUrl ? (
+                          <video
+                            src={att.signedUrl}
+                            controls
+                            preload="metadata"
+                            className="max-h-60 rounded-lg"
+                          />
+                        ) : att.signedUrl ? (
+                          <a
+                            href={att.signedUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 text-xs underline"
+                          >
+                            <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+                            {att.fileName}
+                          </a>
+                        ) : null}
+                      </div>
+                    ))}
+                  </>
+                )}
+              </div>
+
+              {/* Delivery status / retry / cancel */}
+              {msg.deliveryStatus === "sending" ? (
+                <span className="inline-flex items-center gap-1 text-[10px] text-ink-muted">
+                  <Loader2 className="h-2.5 w-2.5 animate-spin" aria-hidden="true" />
+                  Sending…
+                </span>
+              ) : null}
+              {msg.deliveryStatus === "uploading" ? (
+                <span className="inline-flex items-center gap-1 text-[10px] text-ink-muted">
+                  <Loader2 className="h-2.5 w-2.5 animate-spin" aria-hidden="true" />
+                  Uploading…
+                </span>
+              ) : null}
+              {msg.deliveryStatus === "sent" && isMine ? (
+                <span className="text-[10px] text-ink-subtle">Sent</span>
+              ) : null}
+              {msg.deliveryStatus === "failed" ? (
+                <div className="flex flex-wrap items-center gap-2 text-[11px] font-medium">
+                  <button
+                    type="button"
+                    onClick={() => void handlersRef.current.handleRetry(msg)}
+                    className="inline-flex items-center gap-1 text-destructive hover:underline"
+                  >
+                    <RotateCcw className="h-3 w-3" aria-hidden="true" /> Failed — Retry
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handlersRef.current.handleCancelFailedMessage(msg)}
+                    className="text-ink-muted hover:text-ink hover:underline"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              ) : null}
+
+              {/* Existing reactions */}
+              {msg.reactions.length > 0 ? (
+                <div className="flex flex-wrap gap-1">
+                  {msg.reactions.map((r) => (
+                    <button
+                      key={r.emoji}
+                      type="button"
+                      onClick={() => handlersRef.current.handleReaction(msg.id, r.emoji)}
+                      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs ${
+                        r.reactedByMe
+                          ? "border-accent bg-accent-soft text-accent"
+                          : "border-border bg-surface text-ink-muted"
+                      }`}
+                    >
+                      <span>{r.emoji}</span>
+                      <span>{r.count}</span>
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+
+              {/* Linked actions badge */}
+              {msg.actionLinks.length > 0 ? (
+                <div className="flex flex-wrap gap-1">
+                  {msg.actionLinks.map((l) => (
+                    <Badge key={l.actionType} variant="accent" className="text-[10px]">
+                      Converted · {l.actionType.replace("_", " ")}
+                    </Badge>
+                  ))}
+                </div>
+              ) : null}
+
+              {/* Compact hover/tap actions */}
+              {!msg.deletedAt &&
+              msg.deliveryStatus !== "sending" &&
+              msg.deliveryStatus !== "uploading" &&
+              msg.deliveryStatus !== "failed" ? (
+                <div className="flex flex-wrap items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100 transition-opacity">
+                  {ALLOWED_REACTION_EMOJIS.slice(0, 3).map((em) => (
+                    <button
+                      key={em}
+                      type="button"
+                      aria-label={`React ${em}`}
+                      onClick={() => handlersRef.current.handleReaction(msg.id, em)}
+                      className="rounded px-1 text-xs hover:bg-surface-muted"
+                    >
+                      {em}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    aria-label="Reply"
+                    onClick={() => setReplyTo(msg)}
+                    className="rounded p-1 text-ink-muted hover:bg-surface-muted hover:text-ink"
+                  >
+                    <Reply className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                  {outingId && msg.body ? (
+                    <button
+                      type="button"
+                      aria-label="Convert message to action"
+                      onClick={() => setConvertTarget(msg)}
+                      className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-accent hover:bg-accent-soft"
+                    >
+                      <Sparkles className="h-3 w-3" aria-hidden="true" />
+                      {suggestion ? suggestion.label : "Action"}
+                    </button>
+                  ) : null}
+                  {isMine && msg.body ? (
+                    <button
+                      type="button"
+                      aria-label="Edit message"
+                      onClick={() => {
+                        setEditingMsg(msg);
+                        setDraft(msg.body ?? "");
+                      }}
+                      className="rounded p-1 text-ink-muted hover:bg-surface-muted hover:text-ink"
+                    >
+                      <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  ) : null}
+                  {isMine ? (
+                    msg.kind === "voice" || msg.attachments.some((a) => a.kind === "audio") ? (
+                      <HoldToDeleteButton
+                        deleting={deletingIds.has(msg.id)}
+                        onConfirmDelete={() => handlersRef.current.handleDelete(msg.id)}
+                      />
+                    ) : (
+                      <button
+                        type="button"
+                        aria-label="Delete message"
+                        disabled={deletingIds.has(msg.id)}
+                        onClick={() => void handlersRef.current.handleDelete(msg.id)}
+                        className="rounded p-1 text-ink-muted hover:bg-surface-muted hover:text-destructive disabled:opacity-50"
+                      >
+                        {deletingIds.has(msg.id) ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                      </button>
+                    )
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          </div>
+        );
+      }),
+    [messages, currentUserId, outingId, deletingIds],
+  );
+
   return (
     <div className="flex h-[calc(100dvh-13rem)] min-h-[360px] max-h-[680px] flex-col overflow-hidden rounded-xl border border-border bg-surface shadow-card md:h-[min(72dvh,660px)]">
       {/* Header status bar */}
@@ -818,244 +1110,7 @@ export function ChatRoom({
             No messages yet. Say hi or share a plan!
           </div>
         ) : (
-          messages.map((msg) => {
-            const isMine = msg.senderId === currentUserId;
-            const suggestion =
-              outingId && !msg.deletedAt ? suggestActionFromMessage(msg.body) : null;
-
-            return (
-              <div
-                key={msg.id}
-                className={`group flex gap-2.5 ${isMine ? "flex-row-reverse" : "flex-row"}`}
-              >
-                {!isMine ? (
-                  <Avatar src={msg.senderAvatarUrl} name={msg.senderName} size="sm" />
-                ) : null}
-                <div
-                  className={`max-w-[82%] space-y-1 sm:max-w-[70%] ${isMine ? "items-end flex flex-col" : ""}`}
-                >
-                  <div className="flex items-center gap-2 text-[11px] text-ink-muted">
-                    {msg.isAi ? (
-                      <Badge variant="accent" className="text-[10px]">
-                        AI Companion
-                      </Badge>
-                    ) : !isMine ? (
-                      <span className="font-medium text-ink">{msg.senderName}</span>
-                    ) : null}
-                    <time>{formatRelativeTime(msg.createdAt)}</time>
-                    {msg.editedAt && !msg.deletedAt ? <span>(edited)</span> : null}
-                  </div>
-
-                  <div
-                    className={`rounded-2xl px-3.5 py-2 text-sm ${
-                      isMine
-                        ? "bg-accent text-accent-ink"
-                        : "border border-border bg-surface-muted text-ink"
-                    }`}
-                  >
-                    {msg.replyPreview ? (
-                      <div className="mb-1.5 rounded border-l-2 border-current/40 pl-2 text-xs opacity-80">
-                        <span className="font-semibold">{msg.replyPreview.senderName}: </span>
-                        {msg.replyPreview.body}
-                      </div>
-                    ) : null}
-
-                    {msg.deletedAt ? (
-                      <span className="italic opacity-70">Message deleted</span>
-                    ) : (
-                      <>
-                        {msg.body ? (
-                          <p className="whitespace-pre-wrap break-words">{msg.body}</p>
-                        ) : null}
-                        {msg.attachments.map((att) => (
-                          <div key={att.id} className="mt-2">
-                            {att.kind === "image" && att.signedUrl ? (
-                              // eslint-disable-next-line @next/next/no-img-element
-                              <img
-                                src={att.signedUrl}
-                                alt={att.fileName}
-                                loading="lazy"
-                                decoding="async"
-                                className="max-h-60 rounded-lg object-cover"
-                              />
-                            ) : att.kind === "audio" && att.expired ? (
-                              <div className="rounded-lg border border-border bg-surface-muted/60 px-3 py-2 text-xs italic text-ink-muted">
-                                Voice message expired (48h retention).
-                              </div>
-                            ) : att.kind === "audio" && att.signedUrl ? (
-                              <AudioPlayer
-                                src={att.signedUrl}
-                                durationHint={att.durationSeconds}
-                                expiresAt={att.expiresAt}
-                              />
-                            ) : att.kind === "video" && att.signedUrl ? (
-                              <video
-                                src={att.signedUrl}
-                                controls
-                                preload="metadata"
-                                className="max-h-60 rounded-lg"
-                              />
-                            ) : att.signedUrl ? (
-                              <a
-                                href={att.signedUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1.5 text-xs underline"
-                              >
-                                <FileText className="h-3.5 w-3.5" aria-hidden="true" />
-                                {att.fileName}
-                              </a>
-                            ) : null}
-                          </div>
-                        ))}
-                      </>
-                    )}
-                  </div>
-
-                  {/* Delivery status / retry / cancel */}
-                  {msg.deliveryStatus === "sending" ? (
-                    <span className="inline-flex items-center gap-1 text-[10px] text-ink-muted">
-                      <Loader2 className="h-2.5 w-2.5 animate-spin" aria-hidden="true" />
-                      Sending…
-                    </span>
-                  ) : null}
-                  {msg.deliveryStatus === "uploading" ? (
-                    <span className="inline-flex items-center gap-1 text-[10px] text-ink-muted">
-                      <Loader2 className="h-2.5 w-2.5 animate-spin" aria-hidden="true" />
-                      Uploading…
-                    </span>
-                  ) : null}
-                  {msg.deliveryStatus === "sent" && isMine ? (
-                    <span className="text-[10px] text-ink-subtle">Sent</span>
-                  ) : null}
-                  {msg.deliveryStatus === "failed" ? (
-                    <div className="flex flex-wrap items-center gap-2 text-[11px] font-medium">
-                      <button
-                        type="button"
-                        onClick={() => void handleRetry(msg)}
-                        className="inline-flex items-center gap-1 text-destructive hover:underline"
-                      >
-                        <RotateCcw className="h-3 w-3" aria-hidden="true" /> Failed — Retry
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleCancelFailedMessage(msg)}
-                        className="text-ink-muted hover:text-ink hover:underline"
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  ) : null}
-
-                  {/* Existing reactions */}
-                  {msg.reactions.length > 0 ? (
-                    <div className="flex flex-wrap gap-1">
-                      {msg.reactions.map((r) => (
-                        <button
-                          key={r.emoji}
-                          type="button"
-                          onClick={() => handleReaction(msg.id, r.emoji)}
-                          className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs ${
-                            r.reactedByMe
-                              ? "border-accent bg-accent-soft text-accent"
-                              : "border-border bg-surface text-ink-muted"
-                          }`}
-                        >
-                          <span>{r.emoji}</span>
-                          <span>{r.count}</span>
-                        </button>
-                      ))}
-                    </div>
-                  ) : null}
-
-                  {/* Linked actions badge */}
-                  {msg.actionLinks.length > 0 ? (
-                    <div className="flex flex-wrap gap-1">
-                      {msg.actionLinks.map((l) => (
-                        <Badge key={l.actionType} variant="accent" className="text-[10px]">
-                          Converted · {l.actionType.replace("_", " ")}
-                        </Badge>
-                      ))}
-                    </div>
-                  ) : null}
-
-                  {/* Compact hover/tap actions */}
-                  {!msg.deletedAt &&
-                  msg.deliveryStatus !== "sending" &&
-                  msg.deliveryStatus !== "uploading" &&
-                  msg.deliveryStatus !== "failed" ? (
-                    <div className="flex flex-wrap items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100 transition-opacity">
-                      {ALLOWED_REACTION_EMOJIS.slice(0, 3).map((em) => (
-                        <button
-                          key={em}
-                          type="button"
-                          aria-label={`React ${em}`}
-                          onClick={() => handleReaction(msg.id, em)}
-                          className="rounded px-1 text-xs hover:bg-surface-muted"
-                        >
-                          {em}
-                        </button>
-                      ))}
-                      <button
-                        type="button"
-                        aria-label="Reply"
-                        onClick={() => setReplyTo(msg)}
-                        className="rounded p-1 text-ink-muted hover:bg-surface-muted hover:text-ink"
-                      >
-                        <Reply className="h-3.5 w-3.5" aria-hidden="true" />
-                      </button>
-                      {outingId && msg.body ? (
-                        <button
-                          type="button"
-                          aria-label="Convert message to action"
-                          onClick={() => setConvertTarget(msg)}
-                          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-accent hover:bg-accent-soft"
-                        >
-                          <Sparkles className="h-3 w-3" aria-hidden="true" />
-                          {suggestion ? suggestion.label : "Action"}
-                        </button>
-                      ) : null}
-                      {isMine && msg.body ? (
-                        <button
-                          type="button"
-                          aria-label="Edit message"
-                          onClick={() => {
-                            setEditingMsg(msg);
-                            setDraft(msg.body ?? "");
-                          }}
-                          className="rounded p-1 text-ink-muted hover:bg-surface-muted hover:text-ink"
-                        >
-                          <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                        </button>
-                      ) : null}
-                      {isMine ? (
-                        msg.kind === "voice" || msg.attachments.some((a) => a.kind === "audio") ? (
-                          <HoldToDeleteButton
-                            deleting={deletingIds.has(msg.id)}
-                            onConfirmDelete={() => handleDelete(msg.id)}
-                          />
-                        ) : (
-                          <button
-                            type="button"
-                            aria-label="Delete message"
-                            disabled={deletingIds.has(msg.id)}
-                            onClick={() => void handleDelete(msg.id)}
-                            className="rounded p-1 text-ink-muted hover:bg-surface-muted hover:text-destructive disabled:opacity-50"
-                          >
-                            {deletingIds.has(msg.id) ? (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                            ) : (
-                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                            )}
-                          </button>
-                        )
-                      ) : null}
-                    </div>
-                  ) : null}
-                </div>
-              </div>
-            );
-          })
+          renderedMessages
         )}
         <div ref={bottomSentinelRef} aria-hidden="true" className="h-px w-full shrink-0" />
       </div>
@@ -1073,6 +1128,16 @@ export function ChatRoom({
               ? `New messages (${unreadWhileScrolledUp})`
               : "Jump to latest"}
           </Button>
+        </div>
+      ) : null}
+
+      {askingAi ? (
+        <div
+          role="status"
+          className="flex shrink-0 items-center gap-2 border-t border-border/60 bg-accent-soft/40 px-3 py-1.5 text-xs text-accent"
+        >
+          <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+          <span>AI Companion is thinking… (messaging stays available)</span>
         </div>
       ) : null}
 
@@ -1235,6 +1300,8 @@ export function ChatRoom({
           messageBody={convertTarget.body ?? ""}
           conversationId={initial.conversationId}
           outingId={outingId}
+          members={members}
+          currentUserId={currentUserId}
         />
       ) : null}
     </div>

@@ -35,6 +35,11 @@ interface ProposalItem {
   id: string;
   action_type: string;
   title: string;
+  amount?: number;
+  currency?: string;
+  category?: string;
+  payer_name?: string;
+  missing_fields?: ("amount" | "payer")[];
   status: "proposed" | "confirmed" | "rejected";
 }
 
@@ -76,6 +81,7 @@ export function PersonalAssistant({
   const [outingId, setOutingId] = React.useState<string>(outings[0]?.id ?? "");
   const [prompt, setPrompt] = React.useState("");
   const [streaming, setStreaming] = React.useState(false);
+  const [takingLong, setTakingLong] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [lastPrompt, setLastPrompt] = React.useState<string | null>(null);
   const [copiedId, setCopiedId] = React.useState<string | null>(null);
@@ -97,24 +103,30 @@ export function PersonalAssistant({
     setStreaming(false);
   };
 
-  const sendPrompt = async (text: string) => {
+  const sendPrompt = async (text: string, opts?: { isRetry?: boolean }) => {
     const clean = text.trim();
     if (!clean || streaming) return;
     setError(null);
     setLastPrompt(clean);
-    setPrompt("");
+    if (!opts?.isRetry) setPrompt("");
+    setTakingLong(false);
 
     const userMsgId = `u-${crypto.randomUUID()}`;
     const assistantMsgId = `a-${crypto.randomUUID()}`;
-    setMessages((prev) => [
-      ...prev,
-      { id: userMsgId, role: "user", content: clean },
-      { id: assistantMsgId, role: "assistant", content: "" },
-    ]);
+    setMessages((prev) =>
+      opts?.isRetry
+        ? [...prev, { id: assistantMsgId, role: "assistant", content: "" }]
+        : [
+            ...prev,
+            { id: userMsgId, role: "user", content: clean },
+            { id: assistantMsgId, role: "assistant", content: "" },
+          ],
+    );
 
     const controller = new AbortController();
     abortRef.current = controller;
     setStreaming(true);
+    const slowTimer = setTimeout(() => setTakingLong(true), 5000);
 
     try {
       const res = await fetch("/api/ai/stream", {
@@ -144,10 +156,27 @@ export function PersonalAssistant({
         const { value, done } = await reader.read();
         if (done) break;
         accumulated += decoder.decode(value, { stream: true });
-        const visible = accumulated.replace(/\n*<!--OUTSEE_META:[\s\S]*?-->/g, "");
+        const visible = accumulated
+          .replace(/\n*<!--OUTSEE_META:[\s\S]*?-->/g, "")
+          .replace(/\n*<!--OUTSEE_ERROR:[\s\S]*?-->/g, "");
         setMessages((prev) =>
           prev.map((m) => (m.id === assistantMsgId ? { ...m, content: visible } : m)),
         );
+      }
+
+      // Check structured stream error marker (prevents blank/failed messages from looking successful)
+      const errMatch = accumulated.match(/<!--OUTSEE_ERROR:([\s\S]*?)-->/);
+      if (errMatch?.[1]) {
+        const errPayload = JSON.parse(errMatch[1]) as { error?: string };
+        throw new Error(errPayload.error ?? "AI generation failed. Please retry.");
+      }
+
+      const finalVisible = accumulated
+        .replace(/\n*<!--OUTSEE_META:[\s\S]*?-->/g, "")
+        .replace(/\n*<!--OUTSEE_ERROR:[\s\S]*?-->/g, "")
+        .trim();
+      if (!finalVisible) {
+        throw new Error("The selected AI provider returned an empty response. Please retry.");
       }
 
       const metaMatch = accumulated.match(/<!--OUTSEE_META:([\s\S]*?)-->/);
@@ -156,7 +185,15 @@ export function PersonalAssistant({
           const meta = JSON.parse(metaMatch[1]) as {
             conversationId?: string | null;
             proposalId?: string | null;
-            proposal?: { action_type: string; title: string } | null;
+            proposal?: {
+              action_type: string;
+              title: string;
+              amount?: number;
+              currency?: string;
+              category?: string;
+              payer_name?: string;
+              missing_fields?: ("amount" | "payer")[];
+            } | null;
           };
           if (meta.conversationId && !conversationId) {
             setConversationId(meta.conversationId);
@@ -168,6 +205,11 @@ export function PersonalAssistant({
                 id: meta.proposalId!,
                 action_type: meta.proposal!.action_type,
                 title: meta.proposal!.title,
+                amount: meta.proposal!.amount,
+                currency: meta.proposal!.currency,
+                category: meta.proposal!.category,
+                payer_name: meta.proposal!.payer_name,
+                missing_fields: meta.proposal!.missing_fields,
                 status: "proposed",
               },
             ]);
@@ -180,11 +222,14 @@ export function PersonalAssistant({
     } catch (err) {
       if (err instanceof Error && err.name === "AbortError") {
         setError("Generation stopped.");
+        setMessages((prev) => prev.filter((m) => m.id !== assistantMsgId || m.content.length > 0));
       } else {
         setError(err instanceof Error ? err.message : "Could not reach AI provider.");
         setMessages((prev) => prev.filter((m) => m.id !== assistantMsgId || m.content.length > 0));
       }
     } finally {
+      clearTimeout(slowTimer);
+      setTakingLong(false);
       abortRef.current = null;
       setStreaming(false);
     }
@@ -372,7 +417,8 @@ export function PersonalAssistant({
                     </span>
                   ) : null}
                   <p className="whitespace-pre-wrap break-words">
-                    {m.content || (streaming ? "Thinking…" : "")}
+                    {m.content ||
+                      (streaming ? (takingLong ? "Still generating response…" : "Thinking…") : "")}
                   </p>
                 </div>
                 {m.role === "assistant" && m.content ? (
@@ -400,12 +446,21 @@ export function PersonalAssistant({
               className="rounded-xl border border-accent/30 bg-accent-soft/60 p-3 text-xs"
             >
               <p className="font-semibold text-ink">
-                Suggested action ({p.action_type.replace("_", " ")}): {p.title}
+                {p.action_type === "expense_draft"
+                  ? `Expense detected: ${p.title}`
+                  : `Suggested action (${p.action_type.replace("_", " ")}): ${p.title}`}
               </p>
+              {p.action_type === "expense_draft" ? (
+                <p className="mt-1 text-ink-muted">
+                  {p.amount !== undefined ? `${p.currency ?? "INR"} ${p.amount}` : "Amount needed"}
+                  {p.category ? ` · ${p.category}` : ""}
+                  {p.payer_name ? ` · Paid by ${p.payer_name}` : " · Payer needed"}
+                </p>
+              ) : null}
               {p.status === "proposed" ? (
                 <div className="mt-2 flex gap-2">
                   <Button size="sm" onClick={() => void handleProposal(p.id, "confirm")}>
-                    Confirm &amp; add
+                    {p.action_type === "expense_draft" ? "Review in Expenses" : "Confirm & add"}
                   </Button>
                   <Button
                     size="sm"
@@ -437,7 +492,7 @@ export function PersonalAssistant({
             {lastPrompt && !streaming ? (
               <button
                 type="button"
-                onClick={() => void sendPrompt(lastPrompt)}
+                onClick={() => void sendPrompt(lastPrompt, { isRetry: true })}
                 className="inline-flex items-center gap-1 font-medium underline"
               >
                 <RotateCcw className="h-3 w-3" /> Retry

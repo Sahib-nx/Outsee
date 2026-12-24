@@ -25,6 +25,7 @@ import {
 } from "@/features/intelligence/actions";
 import type { PreparationInsight } from "@/features/intelligence/insights";
 import type { OutingWeatherResult } from "@/features/intelligence/weather";
+import { useOutingWorkspace } from "@/features/outings/components/outing-workspace-context";
 import { formatRelativeTime } from "@/lib/utils";
 
 interface WeatherInsightsPanelProps {
@@ -49,7 +50,19 @@ export function WeatherInsightsPanel({
   dismissedCount,
 }: WeatherInsightsPanelProps) {
   const router = useRouter();
-  const [weather, setWeather] = React.useState<OutingWeatherResult | null>(initialWeather);
+  const workspace = useOutingWorkspace();
+  const refresh = React.useCallback(
+    (alsoInvalidate?: ("checklists" | "equipment" | "overview")[]) => {
+      if (workspace) {
+        void workspace.refreshSection("weather", { alsoInvalidate });
+      } else {
+        router.refresh();
+      }
+    },
+    [workspace, router],
+  );
+  const [localWeather, setLocalWeather] = React.useState<OutingWeatherResult | null>(null);
+  const weather = localWeather ?? initialWeather;
   const [refreshing, setRefreshing] = React.useState(false);
   const [editedTitles, setEditedTitles] = React.useState<Record<string, string>>({});
   const [busyKey, setBusyKey] = React.useState<string | null>(null);
@@ -67,7 +80,7 @@ export function WeatherInsightsPanel({
       });
       const res = await fetch(`/api/intelligence/weather?${qs.toString()}`);
       const json = (await res.json()) as OutingWeatherResult;
-      setWeather(json);
+      setLocalWeather(json);
     } catch {
       setFeedback({ ok: false, text: "Could not refresh forecast right now." });
     } finally {
@@ -88,14 +101,20 @@ export function WeatherInsightsPanel({
     });
     setBusyKey(null);
     setFeedback({ ok: res.ok, text: res.ok ? (res.message ?? "Added.") : res.error });
-    if (res.ok) router.refresh();
+    if (res.ok) {
+      refresh(
+        insight.targetType === "checklist_item"
+          ? ["checklists", "overview"]
+          : ["equipment", "overview"],
+      );
+    }
   };
 
   const handleDismiss = async (key: string) => {
     setBusyKey(key);
     await dismissInsightAction(outingId, key);
     setBusyKey(null);
-    router.refresh();
+    refresh();
   };
 
   return (
@@ -295,7 +314,7 @@ export function WeatherInsightsPanel({
                 variant="ghost"
                 onClick={async () => {
                   await restoreInsightsAction(outingId);
-                  router.refresh();
+                  refresh();
                 }}
               >
                 <RotateCcw className="h-3.5 w-3.5" />

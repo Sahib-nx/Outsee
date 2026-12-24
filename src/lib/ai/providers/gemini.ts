@@ -170,8 +170,53 @@ export const geminiAdapter: AiProviderAdapter = {
     const stream = new ReadableStream<string>({
       async start(controller) {
         let buffer = "";
+        let emittedContent = false;
+        let sawDone = false;
+
+        const processLine = (rawLine: string) => {
+          const line = rawLine.trim();
+          if (!line || line.startsWith(":") || !line.startsWith("data:")) return;
+          const payload = line.slice(5).trim();
+          if (!payload) return;
+          if (payload === "[DONE]") {
+            sawDone = true;
+            return;
+          }
+          let parsed: {
+            error?: { message?: string };
+            candidates?: { content?: { parts?: { text?: string }[] } }[];
+            usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
+          };
+          try {
+            parsed = JSON.parse(payload);
+          } catch {
+            // Skip malformed SSE chunk safely
+            return;
+          }
+
+          if (parsed.error) {
+            throw new AiProviderError(
+              "provider_unavailable",
+              "gemini",
+              parsed.error.message?.slice(0, 140) || "Gemini returned a streaming error.",
+            );
+          }
+
+          const text = parsed.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("");
+          if (text) {
+            emittedContent = true;
+            controller.enqueue(text);
+          }
+          if (parsed.usageMetadata) {
+            finalUsage.inputTokens =
+              parsed.usageMetadata.promptTokenCount ?? finalUsage.inputTokens;
+            finalUsage.outputTokens =
+              parsed.usageMetadata.candidatesTokenCount ?? finalUsage.outputTokens;
+          }
+        };
+
         try {
-          while (true) {
+          while (!sawDone) {
             const { value, done } = await reader.read();
             if (done) break;
             buffer += decoder.decode(value, { stream: true });
@@ -179,32 +224,38 @@ export const geminiAdapter: AiProviderAdapter = {
             buffer = lines.pop() ?? "";
 
             for (const line of lines) {
-              if (!line.startsWith("data:")) continue;
-              const payload = line.slice(5).trim();
-              if (!payload || payload === "[DONE]") continue;
-              try {
-                const parsed = JSON.parse(payload) as {
-                  candidates?: { content?: { parts?: { text?: string }[] } }[];
-                  usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
-                };
-                const text = parsed.candidates?.[0]?.content?.parts
-                  ?.map((p) => p.text ?? "")
-                  .join("");
-                if (text) controller.enqueue(text);
-                if (parsed.usageMetadata) {
-                  finalUsage.inputTokens =
-                    parsed.usageMetadata.promptTokenCount ?? finalUsage.inputTokens;
-                  finalUsage.outputTokens =
-                    parsed.usageMetadata.candidatesTokenCount ?? finalUsage.outputTokens;
-                }
-              } catch {
-                // Skip malformed SSE chunk safely
-              }
+              processLine(line);
+              if (sawDone) break;
             }
           }
+
+          // Flush final decoder bytes and any trailing SSE line without newline
+          buffer += decoder.decode();
+          if (buffer.trim() && !sawDone) {
+            processLine(buffer);
+          }
+
+          if (!emittedContent) {
+            throw new AiProviderError(
+              "empty_response",
+              "gemini",
+              "Gemini returned an empty response. Please retry.",
+            );
+          }
+
           controller.close();
         } catch (err) {
-          controller.error(err);
+          if (err instanceof Error && err.name === "AbortError") {
+            controller.error(
+              new AiProviderError(
+                "timeout",
+                "gemini",
+                "Gemini request was cancelled or timed out.",
+              ),
+            );
+          } else {
+            controller.error(err);
+          }
         } finally {
           resolveUsage(finalUsage);
         }

@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { validateAvatarUploadBytes } from "@/features/profile/avatar-image";
 import {
   ALLOWED_AVATAR_MIME_TYPES,
   MAX_AVATAR_SIZE_BYTES,
@@ -72,14 +73,20 @@ export async function updateProfileAction(
       };
     }
 
+    const avatarBytes = new Uint8Array(await avatarFile.arrayBuffer());
+    const validation = validateAvatarUploadBytes(avatarBytes, avatarFile.type);
+    if (!validation.ok) {
+      return { ok: false, error: validation.error };
+    }
+
     const extension =
-      avatarFile.type === "image/png" ? "png" : avatarFile.type === "image/webp" ? "webp" : "jpg";
+      validation.format === "jpeg" ? "jpg" : validation.format === "png" ? "png" : "webp";
     const filePath = `${user.id}/avatar-${Date.now()}.${extension}`;
 
     const { error: uploadError } = await supabase.storage
       .from("avatars")
-      .upload(filePath, avatarFile, {
-        contentType: avatarFile.type,
+      .upload(filePath, avatarBytes, {
+        contentType: validation.mime,
         cacheControl: "31536000",
         upsert: true,
       });

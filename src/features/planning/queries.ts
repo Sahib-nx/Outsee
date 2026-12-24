@@ -1,3 +1,4 @@
+import { cache } from "react";
 import { isSupabaseConfigured } from "@/lib/env";
 import { createClient, getCurrentUser } from "@/lib/supabase/server";
 import { isValidUuid } from "@/lib/utils";
@@ -81,28 +82,34 @@ export interface TaskView {
   assignees: { userId: string; displayName: string }[];
 }
 
-export async function getGroupMemberOptions(groupId: string): Promise<PlanningMemberOption[]> {
-  if (!isSupabaseConfigured() || !isValidUuid(groupId)) return [];
-  const supabase = await createClient();
-  const { data, error } = await supabase
-    .from("group_members")
-    .select("user_id, profiles(display_name, avatar_url)")
-    .eq("group_id", groupId)
-    .order("joined_at", { ascending: true });
+/**
+ * Request-scoped group member options deduplicated via React cache().
+ * Never shared across requests or accounts.
+ */
+export const getGroupMemberOptions = cache(
+  async (groupId: string): Promise<PlanningMemberOption[]> => {
+    if (!isSupabaseConfigured() || !isValidUuid(groupId)) return [];
+    const supabase = await createClient();
+    const { data, error } = await supabase
+      .from("group_members")
+      .select("user_id, profiles(display_name, avatar_url)")
+      .eq("group_id", groupId)
+      .order("joined_at", { ascending: true });
 
-  if (error || !data) return [];
-  return data.map((row) => {
-    const profile = row.profiles as unknown as {
-      display_name: string;
-      avatar_url: string | null;
-    } | null;
-    return {
-      userId: row.user_id,
-      displayName: profile?.display_name ?? "Explorer",
-      avatarUrl: profile?.avatar_url ?? null,
-    };
-  });
-}
+    if (error || !data) return [];
+    return data.map((row) => {
+      const profile = row.profiles as unknown as {
+        display_name: string;
+        avatar_url: string | null;
+      } | null;
+      return {
+        userId: row.user_id,
+        displayName: profile?.display_name ?? "Explorer",
+        avatarUrl: profile?.avatar_url ?? null,
+      };
+    });
+  },
+);
 
 /**
  * Lightweight parallel summary counters for the Outing Overview tab.
@@ -126,17 +133,23 @@ export async function getOutingPlanningSummary(outingId: string): Promise<Planni
 
   const supabase = await createClient();
   const [checkRes, eqRes, foodRes, taskRes, expRes] = await Promise.all([
-    supabase.from("outing_checklist_items").select("is_completed").eq("outing_id", outingId),
+    supabase
+      .from("outing_checklist_items")
+      .select("is_completed")
+      .eq("outing_id", outingId)
+      .limit(500),
     supabase
       .from("outing_equipment_items")
       .select("status, is_essential, assigned_to")
-      .eq("outing_id", outingId),
-    supabase.from("outing_food_items").select("is_purchased").eq("outing_id", outingId),
-    supabase.from("outing_tasks").select("status").eq("outing_id", outingId),
+      .eq("outing_id", outingId)
+      .limit(500),
+    supabase.from("outing_food_items").select("is_purchased").eq("outing_id", outingId).limit(500),
+    supabase.from("outing_tasks").select("status").eq("outing_id", outingId).limit(500),
     supabase
       .from("outing_expenses")
       .select("amount_minor, currency_code")
-      .eq("outing_id", outingId),
+      .eq("outing_id", outingId)
+      .limit(500),
   ]);
 
   const checkItems = checkRes.data ?? [];
