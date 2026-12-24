@@ -1,0 +1,276 @@
+"use client";
+
+import * as React from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { Bell, BellOff, CheckCheck, Loader2 } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  markAllNotificationsReadAction,
+  markNotificationReadAction,
+  savePushSubscriptionAction,
+  updateNotificationPreferencesAction,
+} from "@/features/notifications/actions";
+import type {
+  NotificationItem,
+  NotificationPreferencesView,
+} from "@/features/notifications/queries";
+import { formatRelativeTime } from "@/lib/utils";
+
+function urlBase64ToUint8Array(base64String: string) {
+  const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+  const rawData = window.atob(base64);
+  return Uint8Array.from([...rawData].map((char) => char.charCodeAt(0)));
+}
+
+export function NotificationsPanel({
+  items,
+  unreadCount,
+  preferences,
+  hasPushSubscription,
+  pushConfigured,
+  vapidPublicKey,
+}: {
+  items: NotificationItem[];
+  unreadCount: number;
+  preferences: NotificationPreferencesView;
+  hasPushSubscription: boolean;
+  pushConfigured: boolean;
+  vapidPublicKey?: string;
+}) {
+  const router = useRouter();
+  const [prefState, prefAction, isSavingPrefs] = React.useActionState(
+    updateNotificationPreferencesAction,
+    null,
+  );
+  const [busy, setBusy] = React.useState(false);
+  const [pushMessage, setPushMessage] = React.useState<string | null>(null);
+
+  const handleMarkAll = async () => {
+    setBusy(true);
+    await markAllNotificationsReadAction();
+    setBusy(false);
+    router.refresh();
+  };
+
+  const handleMarkOne = async (id: string) => {
+    await markNotificationReadAction(id);
+    router.refresh();
+  };
+
+  const handleEnablePush = async () => {
+    setPushMessage(null);
+    if (
+      typeof window === "undefined" ||
+      !("Notification" in window) ||
+      !("serviceWorker" in navigator) ||
+      !("PushManager" in window)
+    ) {
+      setPushMessage("Web Push isn't supported in this browser. In-app alerts remain active.");
+      return;
+    }
+    if (!pushConfigured || !vapidPublicKey) {
+      setPushMessage(
+        "Web Push isn't configured on the server yet (missing VAPID keys). In-app notifications remain fully active.",
+      );
+      return;
+    }
+
+    const permission = await Notification.requestPermission();
+    if (permission !== "granted") {
+      setPushMessage("Notification permission not granted. You won't be prompted again.");
+      return;
+    }
+
+    try {
+      const reg = await navigator.serviceWorker.ready;
+      const sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(vapidPublicKey),
+      });
+      const json = sub.toJSON();
+      if (!json.endpoint || !json.keys?.p256dh || !json.keys?.auth) {
+        setPushMessage("Could not read browser push subscription.");
+        return;
+      }
+      const res = await savePushSubscriptionAction({
+        endpoint: json.endpoint,
+        keys: { p256dh: json.keys.p256dh, auth: json.keys.auth },
+        userAgent: navigator.userAgent,
+      });
+      setPushMessage(res.ok ? (res.message ?? "Push notifications enabled.") : res.error);
+      router.refresh();
+    } catch {
+      setPushMessage("Could not subscribe to Web Push right now.");
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Badge variant={unreadCount > 0 ? "warm" : "default"}>{unreadCount} unread</Badge>
+        {unreadCount > 0 ? (
+          <Button size="sm" variant="outline" disabled={busy} onClick={handleMarkAll}>
+            <CheckCheck className="h-3.5 w-3.5" aria-hidden="true" />
+            Mark all read
+          </Button>
+        ) : null}
+      </div>
+
+      {/* Feed */}
+      <Card>
+        <CardHeader className="pb-2">
+          <CardTitle className="text-base">Recent notifications</CardTitle>
+        </CardHeader>
+        <CardContent>
+          {items.length === 0 ? (
+            <div className="flex flex-col items-center gap-2 py-8 text-center text-sm text-ink-muted">
+              <BellOff className="h-6 w-6 text-ink-subtle" aria-hidden="true" />
+              <span>You&apos;re all caught up.</span>
+            </div>
+          ) : (
+            <ul className="divide-y divide-border">
+              {items.map((item) => (
+                <li
+                  key={item.id}
+                  className={`flex items-start justify-between gap-3 py-3 ${
+                    item.isRead ? "opacity-75" : ""
+                  }`}
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex items-center gap-2">
+                      {!item.isRead ? (
+                        <span className="h-2 w-2 rounded-full bg-accent" aria-label="Unread" />
+                      ) : null}
+                      {item.href ? (
+                        <Link
+                          href={item.href}
+                          className="truncate text-sm font-medium text-ink hover:text-accent"
+                        >
+                          {item.title}
+                        </Link>
+                      ) : (
+                        <span className="truncate text-sm font-medium text-ink">{item.title}</span>
+                      )}
+                    </div>
+                    {item.body ? <p className="text-xs text-ink-muted">{item.body}</p> : null}
+                    <time className="text-[11px] text-ink-subtle">
+                      {formatRelativeTime(item.createdAt)}
+                    </time>
+                  </div>
+                  {!item.isRead ? (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 shrink-0 text-xs"
+                      onClick={() => handleMarkOne(item.id)}
+                    >
+                      Mark read
+                    </Button>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Preferences & Web Push */}
+      <Card>
+        <CardHeader className="pb-2">
+          <CardTitle className="text-base">Notification preferences</CardTitle>
+          <CardDescription className="text-xs">
+            Choose which alerts you receive and optionally enable Web Push on this device.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <form action={prefAction} className="space-y-3">
+            {prefState?.ok ? (
+              <p className="text-xs text-accent">{prefState.message}</p>
+            ) : prefState && !prefState.ok ? (
+              <p className="text-xs text-destructive">{prefState.error}</p>
+            ) : null}
+
+            <div className="grid gap-2.5 sm:grid-cols-2">
+              {[
+                {
+                  name: "messagesEnabled",
+                  label: "New chat messages",
+                  checked: preferences.messagesEnabled,
+                },
+                {
+                  name: "repliesMentionsEnabled",
+                  label: "Replies & mentions",
+                  checked: preferences.repliesMentionsEnabled,
+                },
+                {
+                  name: "invitesEnabled",
+                  label: "Group invitations",
+                  checked: preferences.invitesEnabled,
+                },
+                {
+                  name: "outingUpdatesEnabled",
+                  label: "Outing announcements & changes",
+                  checked: preferences.outingUpdatesEnabled,
+                },
+                {
+                  name: "tasksEnabled",
+                  label: "Tasks & preparation updates",
+                  checked: preferences.tasksEnabled,
+                },
+                {
+                  name: "expensesEnabled",
+                  label: "Expense & settlement updates",
+                  checked: preferences.expensesEnabled,
+                },
+                {
+                  name: "pushEnabled",
+                  label: "Allow Web Push delivery",
+                  checked: preferences.pushEnabled,
+                },
+              ].map((opt) => (
+                <label
+                  key={opt.name}
+                  className="flex cursor-pointer items-center gap-2 text-sm text-ink"
+                >
+                  <input
+                    type="checkbox"
+                    name={opt.name}
+                    defaultChecked={opt.checked}
+                    className="h-4 w-4 accent-accent"
+                  />
+                  {opt.label}
+                </label>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap gap-2 pt-2">
+              <Button type="submit" size="sm" disabled={isSavingPrefs}>
+                {isSavingPrefs ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+                Save preferences
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={handleEnablePush}
+                disabled={!pushConfigured}
+              >
+                <Bell className="h-3.5 w-3.5" aria-hidden="true" />
+                {!pushConfigured
+                  ? "Web Push not configured"
+                  : hasPushSubscription
+                    ? "Refresh device push"
+                    : "Enable push on this device"}
+              </Button>
+            </div>
+            {pushMessage ? <p className="text-xs text-ink-muted">{pushMessage}</p> : null}
+          </form>
+        </CardContent>
+      </Card>
+    </div>
+  );
+}

@@ -1,0 +1,6 @@
+.next
+node_modules
+coverage
+public/sw.js
+package-lock.json
+next-env.d.ts
