@@ -7,6 +7,7 @@ import { Bell, BellOff, CheckCheck, Loader2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { toast } from "@/components/ui/toast";
 import {
   markAllNotificationsReadAction,
   markNotificationReadAction,
@@ -47,21 +48,43 @@ export function NotificationsPanel({
     null,
   );
   const [busy, setBusy] = React.useState(false);
+  const [busyItemId, setBusyItemId] = React.useState<string | null>(null);
+  const [enablingPush, setEnablingPush] = React.useState(false);
   const [pushMessage, setPushMessage] = React.useState<string | null>(null);
 
+  React.useEffect(() => {
+    if (!prefState) return;
+    if (prefState.ok) toast.success("Notification preferences saved.");
+    else toast.error(prefState.error);
+  }, [prefState]);
+
   const handleMarkAll = async () => {
+    if (busy) return;
     setBusy(true);
-    await markAllNotificationsReadAction();
+    const res = await markAllNotificationsReadAction();
     setBusy(false);
+    if (!res.ok) {
+      toast.error(res.error);
+      return;
+    }
+    toast.success("All notifications marked as read.");
     router.refresh();
   };
 
   const handleMarkOne = async (id: string) => {
-    await markNotificationReadAction(id);
+    if (busyItemId === id) return;
+    setBusyItemId(id);
+    const res = await markNotificationReadAction(id);
+    setBusyItemId(null);
+    if (!res.ok) {
+      toast.error(res.error);
+      return;
+    }
     router.refresh();
   };
 
   const handleEnablePush = async () => {
+    if (enablingPush) return;
     setPushMessage(null);
     if (
       typeof window === "undefined" ||
@@ -69,23 +92,29 @@ export function NotificationsPanel({
       !("serviceWorker" in navigator) ||
       !("PushManager" in window)
     ) {
-      setPushMessage("Web Push isn't supported in this browser. In-app alerts remain active.");
+      const msg = "Web Push isn't supported in this browser. In-app alerts remain active.";
+      setPushMessage(msg);
+      toast.info(msg);
       return;
     }
     if (!pushConfigured || !vapidPublicKey) {
-      setPushMessage(
-        "Web Push isn't configured on the server yet (missing VAPID keys). In-app notifications remain fully active.",
-      );
+      const msg =
+        "Web Push isn't configured on the server yet (missing VAPID keys). In-app notifications remain fully active.";
+      setPushMessage(msg);
+      toast.info(msg);
       return;
     }
 
-    const permission = await Notification.requestPermission();
-    if (permission !== "granted") {
-      setPushMessage("Notification permission not granted. You won't be prompted again.");
-      return;
-    }
-
+    setEnablingPush(true);
     try {
+      const permission = await Notification.requestPermission();
+      if (permission !== "granted") {
+        const msg = "Notification permission not granted. You won't be prompted again.";
+        setPushMessage(msg);
+        toast.info(msg);
+        return;
+      }
+
       const reg = await navigator.serviceWorker.ready;
       const sub = await reg.pushManager.subscribe({
         userVisibleOnly: true,
@@ -93,7 +122,9 @@ export function NotificationsPanel({
       });
       const json = sub.toJSON();
       if (!json.endpoint || !json.keys?.p256dh || !json.keys?.auth) {
-        setPushMessage("Could not read browser push subscription.");
+        const msg = "Could not read browser push subscription.";
+        setPushMessage(msg);
+        toast.error(msg);
         return;
       }
       const res = await savePushSubscriptionAction({
@@ -101,10 +132,17 @@ export function NotificationsPanel({
         keys: { p256dh: json.keys.p256dh, auth: json.keys.auth },
         userAgent: navigator.userAgent,
       });
-      setPushMessage(res.ok ? (res.message ?? "Push notifications enabled.") : res.error);
+      const msg = res.ok ? (res.message ?? "Push notifications enabled.") : res.error;
+      setPushMessage(msg);
+      if (res.ok) toast.success(msg);
+      else toast.error(msg);
       router.refresh();
     } catch {
-      setPushMessage("Could not subscribe to Web Push right now.");
+      const msg = "Could not subscribe to Web Push right now.";
+      setPushMessage(msg);
+      toast.error(msg);
+    } finally {
+      setEnablingPush(false);
     }
   };
 
@@ -113,9 +151,19 @@ export function NotificationsPanel({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Badge variant={unreadCount > 0 ? "warm" : "default"}>{unreadCount} unread</Badge>
         {unreadCount > 0 ? (
-          <Button size="sm" variant="outline" disabled={busy} onClick={handleMarkAll}>
-            <CheckCheck className="h-3.5 w-3.5" aria-hidden="true" />
-            Mark all read
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={busy}
+            aria-busy={busy ? true : undefined}
+            onClick={() => void handleMarkAll()}
+          >
+            {busy ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <CheckCheck className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            {busy ? "Marking…" : "Mark all read"}
           </Button>
         ) : null}
       </div>
@@ -166,9 +214,14 @@ export function NotificationsPanel({
                       size="sm"
                       variant="ghost"
                       className="h-7 shrink-0 text-xs"
-                      onClick={() => handleMarkOne(item.id)}
+                      disabled={busyItemId === item.id}
+                      aria-busy={busyItemId === item.id ? true : undefined}
+                      onClick={() => void handleMarkOne(item.id)}
                     >
-                      Mark read
+                      {busyItemId === item.id ? (
+                        <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                      ) : null}
+                      {busyItemId === item.id ? "Marking…" : "Mark read"}
                     </Button>
                   ) : null}
                 </li>
@@ -256,15 +309,22 @@ export function NotificationsPanel({
                 type="button"
                 size="sm"
                 variant="outline"
-                onClick={handleEnablePush}
-                disabled={!pushConfigured}
+                onClick={() => void handleEnablePush()}
+                disabled={!pushConfigured || enablingPush}
+                aria-busy={enablingPush ? true : undefined}
               >
-                <Bell className="h-3.5 w-3.5" aria-hidden="true" />
+                {enablingPush ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Bell className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
                 {!pushConfigured
                   ? "Web Push not configured"
-                  : hasPushSubscription
-                    ? "Refresh device push"
-                    : "Enable push on this device"}
+                  : enablingPush
+                    ? "Enabling…"
+                    : hasPushSubscription
+                      ? "Refresh device push"
+                      : "Enable push on this device"}
               </Button>
             </div>
             {pushMessage ? <p className="text-xs text-ink-muted">{pushMessage}</p> : null}

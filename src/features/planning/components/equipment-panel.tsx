@@ -9,6 +9,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
+import { toast } from "@/components/ui/toast";
 import { addEquipmentItemAction, updateEquipmentStatusAction } from "@/features/planning/actions";
 import type { EquipmentView, PlanningMemberOption } from "@/features/planning/queries";
 import type { EquipmentStatus } from "@/types/database";
@@ -34,8 +35,13 @@ export function EquipmentPanel({
     updates: { status?: EquipmentStatus; assignedTo?: string | null },
   ) => {
     setBusyId(id);
-    await updateEquipmentStatusAction(id, outingId, updates);
+    const res = await updateEquipmentStatusAction(id, outingId, updates);
     setBusyId(null);
+    if (!res.ok) {
+      toast.error(res.error);
+      return;
+    }
+    toast.success("Equipment updated.");
     router.refresh();
   };
 

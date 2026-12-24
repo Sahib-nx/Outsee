@@ -2,12 +2,13 @@
 
 import * as React from "react";
 import { useRouter } from "next/navigation";
-import { CheckCircle2, Loader2, Sparkles } from "lucide-react";
+import { CheckCircle2, Sparkles } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
+import { StatefulButton } from "@/components/ui/stateful-button";
+import { toast } from "@/components/ui/toast";
 import { updateGroupAiPersonalityAction } from "@/features/ai/actions";
 import { AI_PERSONALITIES } from "@/lib/ai/constants";
 import type { AiPersonality } from "@/types/database";
@@ -33,12 +34,18 @@ export function GroupAiSettingsCard({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (busy) return;
     setFeedback(null);
     setBusy(true);
     const res = await updateGroupAiPersonalityAction(groupId, personality, enabled);
     setBusy(false);
     setFeedback({ ok: res.ok, text: res.ok ? (res.message ?? "Saved.") : res.error });
-    if (res.ok) router.refresh();
+    if (res.ok) {
+      toast.success(res.message ?? "Group AI settings saved.");
+      router.refresh();
+    } else {
+      toast.error(res.error);
+    }
   };
 
   return (
@@ -98,10 +105,23 @@ export function GroupAiSettingsCard({
               </p>
             ) : null}
 
-            <Button type="submit" size="sm" disabled={busy}>
-              {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
-              Save AI settings
-            </Button>
+            <StatefulButton
+              type="submit"
+              size="sm"
+              state={
+                busy
+                  ? "pending"
+                  : feedback?.ok
+                    ? "success"
+                    : feedback && !feedback.ok
+                      ? "error"
+                      : "idle"
+              }
+              idleLabel="Save AI settings"
+              pendingLabel="Saving…"
+              successLabel="Saved"
+              errorLabel="Retry save"
+            />
           </form>
         ) : (
           <p className="text-xs text-ink-muted">

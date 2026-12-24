@@ -16,6 +16,27 @@ Performance is a permanent engineering requirement for Outsee.
 | Navigation feedback          | Immediate (< 100 ms) | Persistent layouts, `<Link prefetch>`, non-blocking `loading.tsx`     |
 | Unnecessary blocking loaders | 0                    | Every route renders streamed/skeleton UI immediately                  |
 
+## Application-Wide Interaction Feedback & Idle-Machine Lighthouse Retest (2026-12-24)
+
+### Bundle Footprint
+
+- **Total JS across 38 build chunks**: `1489.8 KB` raw / `456.2 KB` gzipped (vs Phase 8: `1469.7 KB` raw / `449.6 KB` gz → `+20.1 KB` raw / `+6.6 KB` gz for global `NavigationProgressBar`, `LinkPendingDot`, `OutingTabsShell`, and chat state/auto-scroll helpers; zero new npm dependencies).
+- **Isolated lazy Leaflet chunk** (`chunks/2bldlnh90wdlh.js`): `147.6 KB` raw / `43.2 KB` gzipped (unchanged).
+- **Total CSS across 3 chunks**: `66.6 KB` raw / `13.5 KB` gzipped.
+
+### Idle-Machine 3-Run Mobile Lighthouse Verification on `/`
+
+Measured sequentially on the production build with **`HOST_CPU_LOAD_NOW: 16%`** (`benchmarkIndex: 2208–2388.5`):
+
+| Run | Perf | A11y | BP | SEO | FCP / LCP | CLS | TBT | `benchmarkIndex` |
+| --- | ---: | ---: | ---: | ---: | --- | ---: | --- | ---: |
+| Run 1 | **100** | **100** | **100** | **100** | 0.9 s / 1.2 s | **0** | **60 ms** | 2208 |
+| Run 2 | **100** | **100** | **100** | **100** | 0.9 s / 1.1 s | **0** | **60 ms** | 2388 |
+| Run 3 | **100** | **100** | **100** | **100** | 0.9 s / 1.1 s | **0** | **60 ms** | 2368.5 |
+| **Mean** | **100** | **100** | **100** | **100** | **0.9 s / 1.13 s** | **0** | **60 ms** | **2321.5** |
+
+Confirms Phase 7's CPU-contention diagnosis (`benchmarkIndex 504–574` vs idle `2208–2388.5`) and improves on the Phase 6 baseline (`99.3 Perf / 100 ms TBT` → **`100 Perf / 60 ms TBT`**). Real-user Core Web Vitals (CrUX / mid-range Android cellular INP) still require staging/production telemetry.
+
 ## Phase 8: UX, Google OAuth, Voice 48h Expiry & Emoji Support (2026-12-24)
 
 ### Bundle Footprint After Phase 8

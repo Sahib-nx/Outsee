@@ -9,6 +9,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
+import { toast } from "@/components/ui/toast";
 import {
   deleteExpenseAction,
   recordExpenseAction,
@@ -79,6 +80,7 @@ export function ExpensesPanel({
 
   const handleSettle = async (fromUserId: string, toUserId: string, amountMinor: number) => {
     const key = `${fromUserId}-${toUserId}-${amountMinor}`;
+    if (busyKey === key) return;
     // Deterministic idempotency key prevents duplicate settlements on double-clicks/retries.
     const idempotencyKey = `${outingId.slice(0, 8)}-${fromUserId.slice(0, 8)}-${toUserId.slice(0, 8)}-${amountMinor}-${data.summary.totalSettledMinor}`;
     setActionError(null);
@@ -92,26 +94,43 @@ export function ExpensesPanel({
       idempotencyKey,
     });
     setBusyKey(null);
-    if (!res.ok) setActionError(res.error);
-    else router.refresh();
+    if (!res.ok) {
+      setActionError(res.error);
+      toast.error(res.error);
+    } else {
+      toast.success("Settlement recorded.");
+      router.refresh();
+    }
   };
 
   const handleVoid = async (settlementId: string) => {
+    if (busyKey === settlementId) return;
     setActionError(null);
     setBusyKey(settlementId);
     const res = await voidSettlementAction(settlementId, outingId);
     setBusyKey(null);
-    if (!res.ok) setActionError(res.error);
-    else router.refresh();
+    if (!res.ok) {
+      setActionError(res.error);
+      toast.error(res.error);
+    } else {
+      toast.success("Settlement voided.");
+      router.refresh();
+    }
   };
 
   const handleDeleteExpense = async (expenseId: string) => {
+    if (busyKey === expenseId) return;
     setActionError(null);
     setBusyKey(expenseId);
     const res = await deleteExpenseAction(expenseId, outingId);
     setBusyKey(null);
-    if (!res.ok) setActionError(res.error);
-    else router.refresh();
+    if (!res.ok) {
+      setActionError(res.error);
+      toast.error(res.error);
+    } else {
+      toast.success("Expense deleted.");
+      router.refresh();
+    }
   };
 
   return (

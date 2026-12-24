@@ -6,28 +6,33 @@ import { Check, Loader2, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { toast } from "@/components/ui/toast";
 import { respondToInvitationAction } from "@/features/groups/actions";
 import type { PendingInvitationItem } from "@/features/groups/queries";
 
 export function InvitationCard({ invitation }: { invitation: PendingInvitationItem }) {
   const router = useRouter();
-  const [isPending, startTransition] = React.useTransition();
+  const [pendingAction, setPendingAction] = React.useState<"accept" | "decline" | null>(null);
   const [error, setError] = React.useState<string | null>(null);
 
-  const handleRespond = (accept: boolean) => {
+  const handleRespond = async (accept: boolean) => {
+    if (pendingAction) return;
     setError(null);
-    startTransition(async () => {
-      const result = await respondToInvitationAction(invitation.id, accept);
-      if (!result.ok) {
-        setError(result.error);
-        return;
-      }
-      if (accept && result.data.groupId) {
-        router.push(`/groups/${result.data.groupId}`);
-      } else {
-        router.refresh();
-      }
-    });
+    setPendingAction(accept ? "accept" : "decline");
+    const result = await respondToInvitationAction(invitation.id, accept);
+    if (!result.ok) {
+      setPendingAction(null);
+      setError(result.error);
+      toast.error(result.error);
+      return;
+    }
+    toast.success(accept ? `Joined ${invitation.groupName}!` : "Invitation declined.");
+    if (accept && result.data.groupId) {
+      router.push(`/groups/${result.data.groupId}`);
+    } else {
+      setPendingAction(null);
+      router.refresh();
+    }
   };
 
   return (
@@ -44,26 +49,50 @@ export function InvitationCard({ invitation }: { invitation: PendingInvitationIt
           {invitation.message ? (
             <p className="text-sm text-ink-muted">&ldquo;{invitation.message}&rdquo;</p>
           ) : null}
-          {error ? <p className="text-xs text-destructive">{error}</p> : null}
+          {error ? (
+            <p role="alert" className="text-xs text-destructive">
+              {error}
+            </p>
+          ) : null}
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
-          <Button size="sm" disabled={isPending} onClick={() => handleRespond(true)}>
-            {isPending ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+          <Button
+            size="sm"
+            disabled={pendingAction !== null}
+            aria-busy={pendingAction === "accept" ? true : undefined}
+            onClick={() => void handleRespond(true)}
+          >
+            {pendingAction === "accept" ? (
+              <>
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                Accepting…
+              </>
             ) : (
-              <Check className="h-3.5 w-3.5" aria-hidden="true" />
+              <>
+                <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                Accept
+              </>
             )}
-            Accept
           </Button>
           <Button
             size="sm"
             variant="outline"
-            disabled={isPending}
-            onClick={() => handleRespond(false)}
+            disabled={pendingAction !== null}
+            aria-busy={pendingAction === "decline" ? true : undefined}
+            onClick={() => void handleRespond(false)}
           >
-            <X className="h-3.5 w-3.5" aria-hidden="true" />
-            Decline
+            {pendingAction === "decline" ? (
+              <>
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                Declining…
+              </>
+            ) : (
+              <>
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+                Decline
+              </>
+            )}
           </Button>
         </div>
       </div>

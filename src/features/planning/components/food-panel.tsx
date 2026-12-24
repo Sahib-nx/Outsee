@@ -9,6 +9,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
+import { toast } from "@/components/ui/toast";
 import { addFoodItemAction, toggleFoodPurchasedAction } from "@/features/planning/actions";
 import type { FoodItemView, PlanningMemberOption } from "@/features/planning/queries";
 
@@ -27,8 +28,13 @@ export function FoodPanel({
 
   const handleToggle = async (id: string, next: boolean) => {
     setBusyId(id);
-    await toggleFoodPurchasedAction(id, outingId, next);
+    const res = await toggleFoodPurchasedAction(id, outingId, next);
     setBusyId(null);
+    if (!res.ok) {
+      toast.error(res.error);
+      return;
+    }
+    toast.success(next ? "Marked as purchased." : "Marked as needed.");
     router.refresh();
   };
 

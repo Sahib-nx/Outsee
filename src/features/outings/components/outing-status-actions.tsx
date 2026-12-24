@@ -4,6 +4,7 @@ import * as React from "react";
 import { useRouter } from "next/navigation";
 import { Archive, Ban, CheckCircle2, Loader2, RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { toast } from "@/components/ui/toast";
 import { changeOutingStatusAction, setOutingRsvpAction } from "@/features/outings/actions";
 import type { OutingRsvpStatus, OutingStatus } from "@/types/database";
 
@@ -15,8 +16,11 @@ export function OutingRsvpControls({
   currentRsvp: OutingRsvpStatus | null;
 }) {
   const router = useRouter();
-  const [isPending, startTransition] = React.useTransition();
+  const [optimisticRsvp, setOptimisticRsvp] = React.useState<OutingRsvpStatus | null>(null);
+  const [pendingValue, setPendingValue] = React.useState<OutingRsvpStatus | null>(null);
   const [error, setError] = React.useState<string | null>(null);
+
+  const displayedRsvp = optimisticRsvp ?? currentRsvp;
 
   const options: { value: OutingRsvpStatus; label: string }[] = [
     { value: "going", label: "Going" },
@@ -24,37 +28,69 @@ export function OutingRsvpControls({
     { value: "declined", label: "Can't make it" },
   ];
 
-  const handleSelect = (status: OutingRsvpStatus) => {
+  const handleSelect = async (status: OutingRsvpStatus) => {
+    if (pendingValue !== null) return;
     setError(null);
-    startTransition(async () => {
-      const result = await setOutingRsvpAction(outingId, status);
-      if (!result.ok) {
-        setError(result.error);
-        return;
-      }
-      router.refresh();
-    });
+    setOptimisticRsvp(status);
+    setPendingValue(status);
+    const result = await setOutingRsvpAction(outingId, status);
+    setPendingValue(null);
+    if (!result.ok) {
+      setOptimisticRsvp(null);
+      setError(result.error);
+      toast.error(result.error);
+      return;
+    }
+    toast.success(
+      status === "going"
+        ? "RSVP saved: Going!"
+        : status === "maybe"
+          ? "RSVP saved: Maybe."
+          : "RSVP saved: Can't make it.",
+    );
+    router.refresh();
   };
 
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap gap-2">
-        {options.map((option) => (
-          <Button
-            key={option.value}
-            size="sm"
-            variant={currentRsvp === option.value ? "primary" : "outline"}
-            disabled={isPending}
-            onClick={() => handleSelect(option.value)}
-          >
-            {option.label}
-          </Button>
-        ))}
+        {options.map((option) => {
+          const isSelected = displayedRsvp === option.value;
+          const isThisPending = pendingValue === option.value;
+          return (
+            <Button
+              key={option.value}
+              size="sm"
+              variant={isSelected ? "primary" : "outline"}
+              disabled={pendingValue !== null}
+              aria-pressed={isSelected}
+              aria-busy={isThisPending ? true : undefined}
+              onClick={() => void handleSelect(option.value)}
+            >
+              {isThisPending ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              ) : null}
+              {option.label}
+            </Button>
+          );
+        })}
       </div>
-      {error ? <p className="text-xs text-destructive">{error}</p> : null}
+      {error ? (
+        <p role="alert" className="text-xs text-destructive">
+          {error}
+        </p>
+      ) : null}
     </div>
   );
 }
+
+const STATUS_PENDING_LABELS: Record<OutingStatus, string> = {
+  planned: "Reopening…",
+  confirmed: "Confirming…",
+  completed: "Completing…",
+  cancelled: "Cancelling…",
+  archived: "Archiving…",
+};
 
 export function OutingStatusActions({
   outingId,
@@ -64,39 +100,66 @@ export function OutingStatusActions({
   status: OutingStatus;
 }) {
   const router = useRouter();
-  const [isPending, startTransition] = React.useTransition();
+  const [pendingStatus, setPendingStatus] = React.useState<OutingStatus | null>(null);
   const [error, setError] = React.useState<string | null>(null);
 
-  const update = (next: OutingStatus) => {
+  const update = async (next: OutingStatus) => {
+    if (pendingStatus !== null) return;
     setError(null);
-    startTransition(async () => {
-      const result = await changeOutingStatusAction(outingId, next);
-      if (!result.ok) {
-        setError(result.error);
-        return;
-      }
-      router.refresh();
-    });
+    setPendingStatus(next);
+    const result = await changeOutingStatusAction(outingId, next);
+    setPendingStatus(null);
+    if (!result.ok) {
+      setError(result.error);
+      toast.error(result.error);
+      return;
+    }
+    toast.success(`Outing marked as ${next}.`);
+    router.refresh();
   };
 
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap gap-2">
         {status === "planned" ? (
-          <Button size="sm" disabled={isPending} onClick={() => update("confirmed")}>
-            {isPending ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+          <Button
+            size="sm"
+            disabled={pendingStatus !== null}
+            aria-busy={pendingStatus === "confirmed" ? true : undefined}
+            onClick={() => void update("confirmed")}
+          >
+            {pendingStatus === "confirmed" ? (
+              <>
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                {STATUS_PENDING_LABELS.confirmed}
+              </>
             ) : (
-              <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+              <>
+                <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                Confirm outing
+              </>
             )}
-            Confirm outing
           </Button>
         ) : null}
 
         {status === "confirmed" ? (
-          <Button size="sm" disabled={isPending} onClick={() => update("completed")}>
-            <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-            Mark completed
+          <Button
+            size="sm"
+            disabled={pendingStatus !== null}
+            aria-busy={pendingStatus === "completed" ? true : undefined}
+            onClick={() => void update("completed")}
+          >
+            {pendingStatus === "completed" ? (
+              <>
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                {STATUS_PENDING_LABELS.completed}
+              </>
+            ) : (
+              <>
+                <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                Mark completed
+              </>
+            )}
           </Button>
         ) : null}
 
@@ -104,12 +167,22 @@ export function OutingStatusActions({
           <Button
             size="sm"
             variant="outline"
-            disabled={isPending}
-            onClick={() => update("cancelled")}
+            disabled={pendingStatus !== null}
+            aria-busy={pendingStatus === "cancelled" ? true : undefined}
+            onClick={() => void update("cancelled")}
             className="text-destructive hover:text-destructive"
           >
-            <Ban className="h-3.5 w-3.5" aria-hidden="true" />
-            Cancel
+            {pendingStatus === "cancelled" ? (
+              <>
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                {STATUS_PENDING_LABELS.cancelled}
+              </>
+            ) : (
+              <>
+                <Ban className="h-3.5 w-3.5" aria-hidden="true" />
+                Cancel
+              </>
+            )}
           </Button>
         ) : null}
 
@@ -117,25 +190,51 @@ export function OutingStatusActions({
           <Button
             size="sm"
             variant="outline"
-            disabled={isPending}
-            onClick={() => update("archived")}
+            disabled={pendingStatus !== null}
+            aria-busy={pendingStatus === "archived" ? true : undefined}
+            onClick={() => void update("archived")}
           >
-            <Archive className="h-3.5 w-3.5" aria-hidden="true" />
-            Archive
+            {pendingStatus === "archived" ? (
+              <>
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                {STATUS_PENDING_LABELS.archived}
+              </>
+            ) : (
+              <>
+                <Archive className="h-3.5 w-3.5" aria-hidden="true" />
+                Archive
+              </>
+            )}
           </Button>
-        ) : (
+        ) : null}
+
+        {status === "cancelled" || status === "archived" ? (
           <Button
             size="sm"
             variant="outline"
-            disabled={isPending}
-            onClick={() => update("planned")}
+            disabled={pendingStatus !== null}
+            aria-busy={pendingStatus === "planned" ? true : undefined}
+            onClick={() => void update("planned")}
           >
-            <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-            Restore
+            {pendingStatus === "planned" ? (
+              <>
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                {STATUS_PENDING_LABELS.planned}
+              </>
+            ) : (
+              <>
+                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                Reopen
+              </>
+            )}
           </Button>
-        )}
+        ) : null}
       </div>
-      {error ? <p className="text-xs text-destructive">{error}</p> : null}
+      {error ? (
+        <p role="alert" className="text-xs text-destructive">
+          {error}
+        </p>
+      ) : null}
     </div>
   );
 }

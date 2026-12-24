@@ -9,6 +9,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
+import { toast } from "@/components/ui/toast";
 import {
   createTaskAction,
   deleteTaskAction,
@@ -41,8 +42,13 @@ export function TasksPanel({
     setBusyId(taskId);
     const res = await updateTaskStatusAction(taskId, outingId, next);
     setBusyId(null);
-    if (!res.ok) setError(res.error);
-    else router.refresh();
+    if (!res.ok) {
+      setError(res.error);
+      toast.error(res.error);
+    } else {
+      toast.success(`Task marked as ${next.replace("_", " ")}.`);
+      router.refresh();
+    }
   };
 
   const handleDelete = async (taskId: string) => {
@@ -50,8 +56,13 @@ export function TasksPanel({
     setBusyId(taskId);
     const res = await deleteTaskAction(taskId, outingId);
     setBusyId(null);
-    if (!res.ok) setError(res.error);
-    else router.refresh();
+    if (!res.ok) {
+      setError(res.error);
+      toast.error(res.error);
+    } else {
+      toast.success("Task deleted.");
+      router.refresh();
+    }
   };
 
   return (

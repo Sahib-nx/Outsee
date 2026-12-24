@@ -23,6 +23,7 @@ import {
   saveAiProviderKeyAction,
   testAiProviderKeyAction,
 } from "@/features/ai/actions";
+import { toast } from "@/components/ui/toast";
 import type { MaskedCredentialInfo, UserAiSettingsView } from "@/features/ai/queries";
 import { AI_PERSONALITIES, AI_PROVIDERS } from "@/lib/ai/constants";
 import type { AiProvider } from "@/types/database";
@@ -55,20 +56,29 @@ function ProviderKeyCard({
   const badge = STATUS_BADGE[info.status];
 
   const handleTest = async () => {
+    if (busy) return;
     setFeedback(null);
     setBusy("test");
+    const toastId = toast.loading(`Testing ${meta.name} connection…`);
     const res = await testAiProviderKeyAction(provider);
     setBusy(null);
-    setFeedback({ ok: res.ok, text: res.ok ? (res.message ?? "Connected.") : res.error });
+    const msg = res.ok ? (res.message ?? "Connected.") : res.error;
+    setFeedback({ ok: res.ok, text: msg });
+    if (res.ok) toast.success(msg, { id: toastId });
+    else toast.error(msg, { id: toastId });
     router.refresh();
   };
 
   const handleRemove = async () => {
+    if (busy) return;
     setFeedback(null);
     setBusy("remove");
     const res = await removeAiProviderKeyAction(provider);
     setBusy(null);
-    setFeedback({ ok: res.ok, text: res.ok ? (res.message ?? "Removed.") : res.error });
+    const msg = res.ok ? (res.message ?? "Removed.") : res.error;
+    setFeedback({ ok: res.ok, text: msg });
+    if (res.ok) toast.success(msg);
+    else toast.error(msg);
     router.refresh();
   };
 

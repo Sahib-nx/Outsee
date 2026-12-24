@@ -4,6 +4,7 @@ import { Avatar } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Logo } from "@/components/layout/logo";
 import { MobileBottomNav, SidebarNavLinks } from "@/components/layout/nav-links";
+import { NavigationProgressBar } from "@/components/layout/navigation-progress";
 import { ThemeToggle } from "@/components/layout/theme-toggle";
 import { InstallPrompt } from "@/components/pwa/install-prompt";
 
@@ -16,6 +17,7 @@ interface AppShellProps {
 export function AppShell({ children, userDisplayName, userAvatarUrl }: AppShellProps) {
   return (
     <div className="min-h-dvh bg-bg text-ink md:flex">
+      <NavigationProgressBar />
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-50 focus:rounded-lg focus:bg-accent focus:px-3 focus:py-2 focus:text-sm focus:font-medium focus:text-accent-ink focus:shadow-elevated"
