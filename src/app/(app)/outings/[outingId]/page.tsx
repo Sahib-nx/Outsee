@@ -25,11 +25,8 @@ import {
   OutingRsvpControls,
   OutingStatusActions,
 } from "@/features/outings/components/outing-status-actions";
-import {
-  OUTING_TAB_DEFS,
-  OutingTabsShell,
-  type OutingTabId,
-} from "@/features/outings/components/outing-tabs";
+import { OutingTabsShell } from "@/features/outings/components/outing-tabs";
+import { parseOutingTab } from "@/features/outings/tabs";
 import { canEditOuting } from "@/features/outings/permissions";
 import { getOutingDetail } from "@/features/outings/queries";
 import { ChecklistsPanel } from "@/features/planning/components/checklists-panel";
@@ -51,11 +48,6 @@ export const metadata = {
   title: "Outing",
 };
 
-function parseTab(raw: string | undefined): OutingTabId {
-  if (raw && OUTING_TAB_DEFS.some((t) => t.id === raw)) return raw as OutingTabId;
-  return "overview";
-}
-
 export default async function OutingDetailPage({
   params,
   searchParams,
@@ -64,7 +56,7 @@ export default async function OutingDetailPage({
   searchParams: Promise<{ tab?: string }>;
 }) {
   const [{ outingId }, query] = await Promise.all([params, searchParams]);
-  const activeTab = parseTab(query.tab);
+  const activeTab = parseOutingTab(query.tab);
 
   const [user, outing] = await Promise.all([getCurrentUser(), getOutingDetail(outingId)]);
   if (!user || !outing) {

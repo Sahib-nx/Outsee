@@ -15,6 +15,7 @@ import {
   Wallet,
 } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
+import type { OutingTabId } from "@/features/outings/tabs";
 import { cn } from "@/lib/utils";
 
 export const OUTING_TAB_DEFS = [
@@ -27,9 +28,7 @@ export const OUTING_TAB_DEFS = [
   { id: "food", label: "Food", icon: Utensils },
   { id: "tasks", label: "Tasks", icon: ClipboardList },
   { id: "expenses", label: "Expenses", icon: Wallet },
-] as const;
-
-export type OutingTabId = (typeof OUTING_TAB_DEFS)[number]["id"];
+] as const satisfies readonly { id: OutingTabId; label: string; icon: React.ComponentType }[];
 
 export function OutingTabsShell({
   outingId,

@@ -29,6 +29,7 @@ import { SidebarNavLinks } from "@/components/layout/nav-links";
 import { _resetToastsForTests, Toaster } from "@/components/ui/toast";
 import { InvitationCard } from "@/features/groups/components/invitation-card";
 import { OUTING_TAB_DEFS, OutingTabsShell } from "@/features/outings/components/outing-tabs";
+import { OUTING_TAB_IDS, parseOutingTab } from "@/features/outings/tabs";
 import { OutingRsvpControls } from "@/features/outings/components/outing-status-actions";
 
 beforeEach(() => {
@@ -72,9 +73,16 @@ describe("Immediate navigation & tab pending feedback", () => {
     expect(groupsLink).toHaveAttribute("aria-busy", "true");
   });
 
-  it("places Chat second in outing tabs and renders content directly under tab bar", () => {
+  it("places Chat second in outing tabs and parses every valid tab from shared non-client module", () => {
     expect(OUTING_TAB_DEFS[0].id).toBe("overview");
     expect(OUTING_TAB_DEFS[1].id).toBe("chat");
+    expect(OUTING_TAB_IDS[0]).toBe("overview");
+    expect(OUTING_TAB_IDS[1]).toBe("chat");
+    for (const id of OUTING_TAB_IDS) {
+      expect(parseOutingTab(id)).toBe(id);
+    }
+    expect(parseOutingTab("invalid-tab")).toBe("overview");
+    expect(parseOutingTab(undefined)).toBe("overview");
 
     render(
       <OutingTabsShell outingId="11111111-1111-4111-8111-111111111111" activeTab="overview">
