@@ -53,7 +53,7 @@ export function OutingTabsShell({
         typeof window !== "undefined" &&
         window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
       contentRef.current.scrollIntoView({
-        block: "start",
+        block: "nearest",
         behavior: prefersReduced ? "auto" : "smooth",
       });
     }

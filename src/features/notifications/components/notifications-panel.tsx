@@ -3,11 +3,13 @@
 import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Bell, BellOff, CheckCheck, Loader2 } from "lucide-react";
+import { Bell, BellOff, Check, CheckCheck, Loader2, X } from "lucide-react";
+import { Avatar } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { toast } from "@/components/ui/toast";
+import { respondToInvitationAction } from "@/features/groups/actions";
 import {
   markAllNotificationsReadAction,
   markNotificationReadAction,
@@ -49,8 +51,33 @@ export function NotificationsPanel({
   );
   const [busy, setBusy] = React.useState(false);
   const [busyItemId, setBusyItemId] = React.useState<string | null>(null);
+  const [inviteBusy, setInviteBusy] = React.useState<Record<string, "accept" | "decline">>({});
+  const [resolvedInvites, setResolvedInvites] = React.useState<Record<string, string>>({});
   const [enablingPush, setEnablingPush] = React.useState(false);
   const [pushMessage, setPushMessage] = React.useState<string | null>(null);
+  const [renderNow] = React.useState(() => Date.now());
+
+  const handleRespondInvite = async (invitationId: string, groupName: string, accept: boolean) => {
+    if (inviteBusy[invitationId]) return;
+    setInviteBusy((prev) => ({ ...prev, [invitationId]: accept ? "accept" : "decline" }));
+    const res = await respondToInvitationAction(invitationId, accept);
+    setInviteBusy((prev) => {
+      const copy = { ...prev };
+      delete copy[invitationId];
+      return copy;
+    });
+    if (!res.ok) {
+      toast.error(res.error);
+      return;
+    }
+    setResolvedInvites((prev) => ({ ...prev, [invitationId]: accept ? "accepted" : "declined" }));
+    toast.success(accept ? `Joined ${groupName}!` : "Invitation declined.");
+    if (accept && res.data.groupId) {
+      router.push(`/groups/${res.data.groupId}`);
+    } else {
+      router.refresh();
+    }
+  };
 
   React.useEffect(() => {
     if (!prefState) return;
@@ -181,51 +208,131 @@ export function NotificationsPanel({
             </div>
           ) : (
             <ul className="divide-y divide-border">
-              {items.map((item) => (
-                <li
-                  key={item.id}
-                  className={`flex items-start justify-between gap-3 py-3 ${
-                    item.isRead ? "opacity-75" : ""
-                  }`}
-                >
-                  <div className="min-w-0 space-y-0.5">
-                    <div className="flex items-center gap-2">
-                      {!item.isRead ? (
-                        <span className="h-2 w-2 rounded-full bg-accent" aria-label="Unread" />
+              {items.map((item) => {
+                const invite = item.invite;
+                const localInviteStatus = invite ? resolvedInvites[invite.invitationId] : undefined;
+                const effectiveInviteStatus = localInviteStatus ?? invite?.status;
+                const isInvitePending =
+                  invite &&
+                  effectiveInviteStatus === "pending" &&
+                  new Date(invite.expiresAt).getTime() > renderNow;
+                const invActionBusy = invite ? inviteBusy[invite.invitationId] : undefined;
+
+                return (
+                  <li
+                    key={item.id}
+                    className={`flex flex-col gap-2.5 py-3 sm:flex-row sm:items-start sm:justify-between ${
+                      item.isRead && !isInvitePending ? "opacity-75" : ""
+                    }`}
+                  >
+                    <div className="flex min-w-0 items-start gap-2.5">
+                      {invite ? (
+                        <Avatar src={invite.inviterAvatarUrl} name={invite.inviterName} size="sm" />
                       ) : null}
-                      {item.href ? (
-                        <Link
-                          href={item.href}
-                          className="truncate text-sm font-medium text-ink hover:text-accent"
-                        >
-                          {item.title}
-                        </Link>
-                      ) : (
-                        <span className="truncate text-sm font-medium text-ink">{item.title}</span>
-                      )}
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex items-center gap-2">
+                          {!item.isRead ? (
+                            <span
+                              className="h-2 w-2 shrink-0 rounded-full bg-accent"
+                              aria-label="Unread"
+                            />
+                          ) : null}
+                          {item.href ? (
+                            <Link
+                              href={item.href}
+                              className="truncate text-sm font-medium text-ink hover:text-accent"
+                            >
+                              {item.title}
+                            </Link>
+                          ) : (
+                            <span className="truncate text-sm font-medium text-ink">
+                              {item.title}
+                            </span>
+                          )}
+                        </div>
+                        {item.body ? <p className="text-xs text-ink-muted">{item.body}</p> : null}
+                        <div className="flex flex-wrap items-center gap-2">
+                          <time className="text-[11px] text-ink-subtle">
+                            {formatRelativeTime(item.createdAt)}
+                          </time>
+                          {invite &&
+                          effectiveInviteStatus &&
+                          effectiveInviteStatus !== "pending" ? (
+                            <Badge
+                              variant={effectiveInviteStatus === "accepted" ? "accent" : "outline"}
+                            >
+                              {effectiveInviteStatus === "rejected"
+                                ? "Declined"
+                                : effectiveInviteStatus.charAt(0).toUpperCase() +
+                                  effectiveInviteStatus.slice(1)}
+                            </Badge>
+                          ) : null}
+                        </div>
+                      </div>
                     </div>
-                    {item.body ? <p className="text-xs text-ink-muted">{item.body}</p> : null}
-                    <time className="text-[11px] text-ink-subtle">
-                      {formatRelativeTime(item.createdAt)}
-                    </time>
-                  </div>
-                  {!item.isRead ? (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="h-7 shrink-0 text-xs"
-                      disabled={busyItemId === item.id}
-                      aria-busy={busyItemId === item.id ? true : undefined}
-                      onClick={() => void handleMarkOne(item.id)}
-                    >
-                      {busyItemId === item.id ? (
-                        <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
-                      ) : null}
-                      {busyItemId === item.id ? "Marking…" : "Mark read"}
-                    </Button>
-                  ) : null}
-                </li>
-              ))}
+
+                    {isInvitePending && invite ? (
+                      <div className="flex shrink-0 items-center gap-1.5 pl-10 sm:pl-0">
+                        <Button
+                          size="sm"
+                          disabled={Boolean(invActionBusy)}
+                          aria-busy={invActionBusy === "accept" ? true : undefined}
+                          onClick={() =>
+                            void handleRespondInvite(invite.invitationId, invite.groupName, true)
+                          }
+                        >
+                          {invActionBusy === "accept" ? (
+                            <>
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                              Accepting…
+                            </>
+                          ) : (
+                            <>
+                              <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                              Accept
+                            </>
+                          )}
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={Boolean(invActionBusy)}
+                          aria-busy={invActionBusy === "decline" ? true : undefined}
+                          onClick={() =>
+                            void handleRespondInvite(invite.invitationId, invite.groupName, false)
+                          }
+                        >
+                          {invActionBusy === "decline" ? (
+                            <>
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                              Declining…
+                            </>
+                          ) : (
+                            <>
+                              <X className="h-3.5 w-3.5" aria-hidden="true" />
+                              Decline
+                            </>
+                          )}
+                        </Button>
+                      </div>
+                    ) : !item.isRead ? (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-7 shrink-0 text-xs"
+                        disabled={busyItemId === item.id}
+                        aria-busy={busyItemId === item.id ? true : undefined}
+                        onClick={() => void handleMarkOne(item.id)}
+                      >
+                        {busyItemId === item.id ? (
+                          <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                        ) : null}
+                        {busyItemId === item.id ? "Marking…" : "Mark read"}
+                      </Button>
+                    ) : null}
+                  </li>
+                );
+              })}
             </ul>
           )}
         </CardContent>

@@ -261,6 +261,45 @@
   padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
 }
 
+@keyframes outsee-sheet-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes outsee-sheet-up {
+  from {
+    transform: translateY(100%);
+  }
+  to {
+    transform: translateY(0);
+  }
+}
+
+@keyframes outsee-sheet-down {
+  from {
+    transform: translateY(0);
+  }
+  to {
+    transform: translateY(100%);
+  }
+}
+
+.bottom-sheet-overlay[data-state="open"] {
+  animation: outsee-sheet-fade-in 160ms ease-out;
+}
+
+.bottom-sheet-content[data-state="open"] {
+  animation: outsee-sheet-up 220ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+.bottom-sheet-content[data-state="closed"] {
+  animation: outsee-sheet-down 160ms ease-in;
+}
+
 @keyframes outsee-progress {
   0% {
     transform: translateX(-100%);

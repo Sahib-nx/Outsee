@@ -1,8 +1,6 @@
-import { LogOut } from "lucide-react";
 import { SetupBanner } from "@/components/layout/setup-banner";
-import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { signOutAction } from "@/features/auth/actions";
+import { SignOutButton } from "@/features/auth/components/sign-out-button";
 import { ProfileForm } from "@/features/profile/components/profile-form";
 import { getMyProfile } from "@/features/profile/queries";
 import { isSupabaseConfigured } from "@/lib/env";
@@ -50,12 +48,7 @@ export default async function ProfilePage() {
               <CardDescription>Sign out on this device.</CardDescription>
             </CardHeader>
             <CardContent>
-              <form action={signOutAction}>
-                <Button type="submit" variant="outline" size="sm">
-                  <LogOut className="h-4 w-4" aria-hidden="true" />
-                  Sign out
-                </Button>
-              </form>
+              <SignOutButton />
             </CardContent>
           </Card>
         </>

@@ -1,14 +1,25 @@
 # Implementation Record — Outsee
 
-# Implementation Record — Outsee
+## Comprehensive UX, Invitation Delivery, Profile, Sign-Out, Chat & Voice Remediation (2026-12-24)
 
-# Implementation Record — Outsee
+### Completed & Verified
 
-# Implementation Record — Outsee
+1. **Profile avatar previews, persistence, cleanup & cross-surface refresh**: Allowed `blob:` URLs in `Avatar` (`src/components/ui/avatar.tsx`); added client MIME/2 MB checks, immediate local preview, and `router.refresh()` in `ProfileForm`; updated `updateProfileAction` to verify DB upsert, clean up failed uploads, delete obsolete owned files in `avatars/<userId>/`, and revalidate `"/"` layout + `/profile`, `/dashboard`, `/groups`, `/outings`.
+2. **Group invitation delivery & Alerts actions**: Added server-only Resend email abstraction (`src/lib/email/index.ts`, zero extra npm deps, HTML-escaped template, 8 s timeout, explicit `not_configured` vs `provider_error` vs `{ ok: true, id }`). Paginated `findAuthUserIdByEmail` in `server-dispatch.ts`. Existing members receive deduplicated in-app `group_invite` notifications (`entity_id: invitation.id`, `href: "/notifications"`) + independent Web Push; `/notifications` renders inviter avatar + inline **Accept / Decline** actions; `respondToInvitationAction` marks matching notification read; group page shows pending + recent invitation history (`accepted`, `declined` mapped from enum `rejected`, `revoked`, `expired`). Also removed a stray duplicate notification block inside `createGroupAction`.
+3. **Sign-out immediate feedback**: Added `SignOutButton` client component (`Signing out…` spinner, duplicate-click guard, safe `NEXT_REDIRECT` handling without unhandled rejections, accessible error/retry alert).
+4. **Mobile chat composer clipping & internal-only scrolling**: Updated `ChatRoom` height to `h-[calc(100dvh-13rem)] min-h-[360px] max-h-[680px] md:h-[min(72dvh,660px)]` with `shrink-0` header/bars/composer footer; removed `bottomSentinelRef.current.scrollIntoView(...)` so only the internal message container scrolls (preventing outer document yank behind `MobileBottomNav`). Changed `OutingTabsShell` focus scroll from `block: "start"` to `block: "nearest"`.
+5. **Voice message deletion + deliberate hold-to-delete**: Upgraded `deleteMessageAction` to verify sender ownership, handle idempotency, delete actual Storage objects from `chat-media` BEFORE deleting `message_attachments` rows and soft-deleting `messages`. Added `HoldToDeleteButton` (~1.2 s hold, translucent red liquid fill, pointer capture guarded against synthetic `NotFoundError`, cancels on early release/pointerleave/pointercancel/blur/keyUp, keyboard Space/Enter support).
+6. **Live Supabase verification (Mumbai `ap-south-1`)**: Confirmed `avatar` replace + old file removal (`persistedNewUrl`, `oldFileDeleted`, `newFileRetained`), `invite` deduped notification + accept + read mark, **migration `000008` IS live** (`groups.emoji` and `message_attachments.expires_at` both present), and `voiceDeletion` (`survivedBDeleteAttempt: true`, `storageDeletedByOwner: true`; noted cached previously-fetched signed URL still returned HTTP 200 due to `cacheControl: "3600"`). All temporary test groups and auth users cleaned up.
+7. **Verification suite**: `npm run check` (`format:check`, `lint`, `typecheck`, 19 test files / **132/132** tests passed, 0 unhandled errors), `npm run build` passed, browser bundle secret scan passed (`0` name hits, `0` value leaks).
 
-# Implementation Record — Outsee
+### Pending Manual Configuration
 
-## Phase 8 Status (2026-12-24): Implemented & Verified Locally (Migration `000008` + Google OAuth Dashboard Setup Pending)
+- `RESEND_API_KEY` and `EMAIL_FROM` (not set in `.env.local` — non-member invite emails honestly report `email_not_configured`).
+- `CRON_SECRET` (not set in `.env.local` — needed for `/api/cron/cleanup-voice`).
+- Google OAuth Console + Supabase provider settings (if not yet enabled in dashboard).
+- Real-browser interactive E2E pass (Playwright is not installed in this environment).
+
+## Phase 8 Status (2026-12-24): Implemented & Verified Locally (Migration `000008` Confirmed Live)
 
 ### Built in Phase 8
 

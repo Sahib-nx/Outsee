@@ -1,6 +1,17 @@
 import { isSupabaseConfigured } from "@/lib/env";
 import { createClient, getCurrentUser } from "@/lib/supabase/server";
-import type { NotificationType } from "@/types/database";
+import type { GroupRole, InvitationStatus, NotificationType } from "@/types/database";
+
+export interface NotificationInviteActionInfo {
+  invitationId: string;
+  groupId: string;
+  groupName: string;
+  inviterName: string;
+  inviterAvatarUrl: string | null;
+  role: GroupRole;
+  status: InvitationStatus;
+  expiresAt: string;
+}
 
 export interface NotificationItem {
   id: string;
@@ -10,6 +21,8 @@ export interface NotificationItem {
   href: string | null;
   isRead: boolean;
   createdAt: string;
+  entityId: string | null;
+  invite?: NotificationInviteActionInfo | null;
 }
 
 export interface NotificationPreferencesView {
@@ -60,7 +73,7 @@ export async function getMyNotifications(limit = 40): Promise<{
   const [listRes, unreadRes, prefsRes, subRes] = await Promise.all([
     supabase
       .from("notifications")
-      .select("id, type, title, body, href, is_read, created_at")
+      .select("id, type, title, body, href, entity_id, is_read, created_at")
       .eq("user_id", user.id)
       .order("created_at", { ascending: false })
       .limit(limit),
@@ -82,9 +95,45 @@ export async function getMyNotifications(limit = 40): Promise<{
       .eq("user_id", user.id),
   ]);
 
+  const rawItems = listRes.data ?? [];
+  const inviteEntityIds = rawItems
+    .filter((n) => n.type === "group_invite" && n.entity_id)
+    .map((n) => n.entity_id!)
+    .slice(0, 20);
+
+  // Batch-load invitation state so recipients can Accept / Decline directly from Alerts
+  const inviteMap = new Map<string, NotificationInviteActionInfo>();
+  if (inviteEntityIds.length > 0) {
+    const { data: invites } = await supabase
+      .from("group_invitations")
+      .select(
+        "id, group_id, role, status, expires_at, groups(name), inviter:profiles!group_invitations_invited_by_fkey(display_name, avatar_url)",
+      )
+      .in("id", inviteEntityIds)
+      .eq("invited_user_id", user.id);
+
+    for (const inv of invites ?? []) {
+      const grp = inv.groups as unknown as { name: string } | null;
+      const inviter = inv.inviter as unknown as {
+        display_name: string;
+        avatar_url: string | null;
+      } | null;
+      inviteMap.set(inv.id, {
+        invitationId: inv.id,
+        groupId: inv.group_id,
+        groupName: grp?.name ?? "Group",
+        inviterName: inviter?.display_name ?? "A group admin",
+        inviterAvatarUrl: inviter?.avatar_url ?? null,
+        role: inv.role,
+        status: inv.status,
+        expiresAt: inv.expires_at,
+      });
+    }
+  }
+
   const prefs = prefsRes.data;
   return {
-    items: (listRes.data ?? []).map((n) => ({
+    items: rawItems.map((n) => ({
       id: n.id,
       type: n.type,
       title: n.title,
@@ -92,6 +141,9 @@ export async function getMyNotifications(limit = 40): Promise<{
       href: n.href,
       isRead: n.is_read,
       createdAt: n.created_at,
+      entityId: n.entity_id,
+      invite:
+        n.type === "group_invite" && n.entity_id ? (inviteMap.get(n.entity_id) ?? null) : null,
     })),
     unreadCount: unreadRes.count ?? 0,
     preferences: prefs

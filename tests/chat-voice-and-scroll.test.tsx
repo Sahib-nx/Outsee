@@ -13,6 +13,7 @@ const {
   mockUploadChatAttachment,
   mockSendMessage,
   mockLoadOlderMessages,
+  mockDeleteMessage,
   mockMarkRead,
   mockChannelCallbacks,
   mockChannel,
@@ -36,6 +37,7 @@ const {
     mockUploadChatAttachment: vi.fn(),
     mockSendMessage: vi.fn(),
     mockLoadOlderMessages: vi.fn(),
+    mockDeleteMessage: vi.fn(),
     mockMarkRead: vi.fn().mockResolvedValue(undefined),
     mockChannelCallbacks: callbacks,
     mockChannel: ch,
@@ -48,7 +50,7 @@ vi.mock("@/features/chat/actions", () => ({
   loadOlderMessagesAction: mockLoadOlderMessages,
   markConversationReadAction: mockMarkRead,
   editMessageAction: vi.fn(),
-  deleteMessageAction: vi.fn(),
+  deleteMessageAction: mockDeleteMessage,
   toggleReactionAction: vi.fn(),
 }));
 
@@ -212,7 +214,9 @@ describe("ChatRoom instant voice delivery, retry, dedup & smart scrolling", () =
     // Immediately visible with AudioPlayer & Uploading… status (no reload required)
     expect(await screen.findByRole("button", { name: "Play voice message" })).toBeInTheDocument();
     expect(screen.getByText("Uploading…")).toBeInTheDocument();
-    expect(Element.prototype.scrollIntoView).toHaveBeenCalled();
+    // Internal container scrollTo must be used — never outer scrollIntoView which drags composer under MobileBottomNav
+    expect(Element.prototype.scrollTo).toHaveBeenCalled();
+    expect(Element.prototype.scrollIntoView).not.toHaveBeenCalled();
 
     // Even if Realtime INSERT arrives BEFORE upload action resolves, no duplicate appears
     act(() => {
@@ -353,7 +357,8 @@ describe("ChatRoom instant voice delivery, retry, dedup & smart scrolling", () =
     expect(scrollContainer).toHaveClass("overscroll-y-contain");
     expect(scrollContainer).toHaveClass("touch-pan-y");
 
-    // 1. User is near the bottom -> incoming message auto-scrolls
+    // 1. User is near the bottom -> incoming message auto-scrolls inside container only
+    vi.mocked(Element.prototype.scrollTo).mockClear();
     vi.mocked(Element.prototype.scrollIntoView).mockClear();
     act(() => {
       mockChannelCallbacks["postgres_changes:INSERT"]?.({
@@ -371,7 +376,8 @@ describe("ChatRoom instant voice delivery, retry, dedup & smart scrolling", () =
       });
     });
     expect(await screen.findByText("Near bottom incoming")).toBeInTheDocument();
-    expect(Element.prototype.scrollIntoView).toHaveBeenCalled();
+    expect(Element.prototype.scrollTo).toHaveBeenCalled();
+    expect(Element.prototype.scrollIntoView).not.toHaveBeenCalled();
 
     // 2. Simulate user scrolled up reading older messages
     Object.defineProperty(scrollContainer, "scrollHeight", { value: 1200, configurable: true });
@@ -379,7 +385,7 @@ describe("ChatRoom instant voice delivery, retry, dedup & smart scrolling", () =
     Object.defineProperty(scrollContainer, "scrollTop", { value: 100, configurable: true });
     fireEvent.scroll(scrollContainer);
 
-    vi.mocked(Element.prototype.scrollIntoView).mockClear();
+    vi.mocked(Element.prototype.scrollTo).mockClear();
     act(() => {
       mockChannelCallbacks["postgres_changes:INSERT"]?.({
         new: {
@@ -398,13 +404,15 @@ describe("ChatRoom instant voice delivery, retry, dedup & smart scrolling", () =
 
     expect(await screen.findByText("Scrolled up incoming")).toBeInTheDocument();
     // Must NOT yank user down to bottom
+    expect(Element.prototype.scrollTo).not.toHaveBeenCalled();
     expect(Element.prototype.scrollIntoView).not.toHaveBeenCalled();
     const newMsgBtn = screen.getByRole("button", { name: /New messages \(1\)/i });
     expect(newMsgBtn).toBeInTheDocument();
 
     // Clicking New messages scrolls to latest & clears counter
     fireEvent.click(newMsgBtn);
-    expect(Element.prototype.scrollIntoView).toHaveBeenCalled();
+    expect(Element.prototype.scrollTo).toHaveBeenCalled();
+    expect(Element.prototype.scrollIntoView).not.toHaveBeenCalled();
     expect(screen.queryByRole("button", { name: /New messages/i })).not.toBeInTheDocument();
   });
 
@@ -487,5 +495,81 @@ describe("ChatRoom instant voice delivery, retry, dedup & smart scrolling", () =
 
     expect(await screen.findByText("Oldest loaded")).toBeInTheDocument();
     expect(scrollTopValue).toBe(500); // 150 + (950 - 600)
+  });
+
+  it("uses HoldToDeleteButton on voice messages, keeps message intact on error, and removes on success", async () => {
+    vi.useFakeTimers();
+    const voiceMsg = {
+      id: "v-1",
+      conversationId: CONV_ID,
+      senderId: USER_ME,
+      senderName: "Aarav",
+      senderAvatarUrl: null,
+      kind: "voice" as const,
+      body: null,
+      replyToId: null,
+      replyPreview: null,
+      editedAt: null,
+      deletedAt: null,
+      createdAt: "2026-12-24T00:00:00Z",
+      attachments: [
+        {
+          id: "att-v1",
+          kind: "audio" as const,
+          fileName: "clip.webm",
+          mimeType: "audio/webm",
+          sizeBytes: 1200,
+          durationSeconds: 4,
+          expiresAt: null,
+          signedUrl: "https://example.supabase.co/clip.webm",
+        },
+      ],
+      reactions: [],
+      actionLinks: [],
+    };
+
+    const { container } = render(
+      <ChatRoom
+        initial={makeBaseBundle([voiceMsg])}
+        currentUserId={USER_ME}
+        currentUserName="Aarav"
+        aiEnabledInChat={false}
+      />,
+    );
+
+    // Mobile composer height class & shrink-0 footer prevent clipping under MobileBottomNav
+    expect(container.firstElementChild?.className).toContain("h-[calc(100dvh-13rem)]");
+    expect(container.querySelector("form")?.className).toContain("shrink-0");
+
+    const holdBtn = screen.getByRole("button", { name: /Hold to delete/i });
+    expect(holdBtn).toBeInTheDocument();
+
+    // Short tap must NOT call deleteMessageAction
+    fireEvent.pointerDown(holdBtn, { button: 0, pointerType: "touch", pointerId: 1 });
+    act(() => {
+      vi.advanceTimersByTime(400);
+    });
+    fireEvent.pointerUp(holdBtn);
+    expect(mockDeleteMessage).not.toHaveBeenCalled();
+
+    // Full hold failing keeps message intact & surfaces error
+    mockDeleteMessage.mockResolvedValueOnce({ ok: false, error: "Storage busy." });
+    fireEvent.pointerDown(holdBtn, { button: 0, pointerType: "touch", pointerId: 2 });
+    await act(async () => {
+      vi.advanceTimersByTime(1200);
+    });
+    expect(mockDeleteMessage).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("alert")).toHaveTextContent("Storage busy.");
+    expect(screen.queryByText("Message deleted")).not.toBeInTheDocument();
+
+    // Retry full hold succeeding marks message deleted immediately
+    mockDeleteMessage.mockResolvedValueOnce({ ok: true, data: { deletedStorageObjects: 1 } });
+    fireEvent.pointerDown(holdBtn, { button: 0, pointerType: "touch", pointerId: 3 });
+    await act(async () => {
+      vi.advanceTimersByTime(1200);
+    });
+    expect(mockDeleteMessage).toHaveBeenCalledTimes(2);
+    expect(screen.getByText("Message deleted")).toBeInTheDocument();
+    vi.useRealTimers();
   });
 });

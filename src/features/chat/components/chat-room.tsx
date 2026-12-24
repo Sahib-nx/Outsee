@@ -42,6 +42,7 @@ import {
 import { suggestActionFromMessage } from "@/features/chat/action-suggestions";
 import { ActionConvertDialog } from "@/features/chat/components/action-convert-dialog";
 import { AudioPlayer } from "@/features/chat/components/audio-player";
+import { HoldToDeleteButton } from "@/features/chat/components/hold-to-delete-button";
 import type { ChatMessageView, ConversationBundle } from "@/features/chat/queries";
 import { ALLOWED_REACTION_EMOJIS, classifyAttachment } from "@/features/chat/schemas";
 import { createClient } from "@/lib/supabase/client";
@@ -105,6 +106,7 @@ export function ChatRoom({
   const [unreadWhileScrolledUp, setUnreadWhileScrolledUp] = React.useState(0);
   const [convertTarget, setConvertTarget] = React.useState<LocalMessage | null>(null);
   const [askingAi, setAskingAi] = React.useState(false);
+  const [deletingIds, setDeletingIds] = React.useState<Set<string>>(() => new Set());
 
   const scrollRef = React.useRef<HTMLDivElement>(null);
   const bottomSentinelRef = React.useRef<HTMLDivElement>(null);
@@ -132,13 +134,11 @@ export function ChatRoom({
       typeof window !== "undefined" &&
       window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     const behavior: ScrollBehavior = smooth && !prefersReduced ? "smooth" : "auto";
-    if (
-      bottomSentinelRef.current &&
-      typeof bottomSentinelRef.current.scrollIntoView === "function"
-    ) {
-      bottomSentinelRef.current.scrollIntoView({ block: "end", behavior });
-    } else {
+    // Scroll ONLY the internal message container so outer document/composer never shift behind MobileBottomNav.
+    if (typeof el.scrollTo === "function") {
       el.scrollTo({ top: el.scrollHeight, behavior });
+    } else {
+      el.scrollTop = el.scrollHeight;
     }
     isNearBottomRef.current = true;
     setShowJumpLatest(false);
@@ -730,24 +730,51 @@ export function ChatRoom({
   };
 
   const handleDelete = async (messageId: string) => {
-    const res = await deleteMessageAction(messageId, initial.conversationId);
-    if (!res.ok) {
-      setChatError(res.error);
-      return;
-    }
-    setMessages((prev) =>
-      prev.map((m) =>
-        m.id === messageId
-          ? { ...m, body: null, attachments: [], deletedAt: new Date().toISOString() }
-          : m,
-      ),
+    if (deletingIds.has(messageId)) return;
+    const target = messages.find((m) => m.id === messageId);
+    const isVoice = Boolean(
+      target && (target.kind === "voice" || target.attachments.some((a) => a.kind === "audio")),
     );
+
+    setDeletingIds((prev) => {
+      const next = new Set(prev);
+      next.add(messageId);
+      return next;
+    });
+    setChatError(null);
+
+    try {
+      const res = await deleteMessageAction(messageId, initial.conversationId);
+      if (!res.ok) {
+        setChatError(res.error);
+        toast.error(res.error);
+        return;
+      }
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === messageId
+            ? { ...m, body: null, attachments: [], deletedAt: new Date().toISOString() }
+            : m,
+        ),
+      );
+      toast.success(isVoice ? "Voice message deleted." : "Message deleted.");
+    } catch {
+      const fallback = "Could not delete message. Please try again.";
+      setChatError(fallback);
+      toast.error(fallback);
+    } finally {
+      setDeletingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(messageId);
+        return next;
+      });
+    }
   };
 
   return (
-    <div className="flex h-[min(70dvh,640px)] flex-col overflow-hidden rounded-xl border border-border bg-surface shadow-card">
+    <div className="flex h-[calc(100dvh-13rem)] min-h-[360px] max-h-[680px] flex-col overflow-hidden rounded-xl border border-border bg-surface shadow-card md:h-[min(72dvh,660px)]">
       {/* Header status bar */}
-      <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-2.5">
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-4 py-2.5">
         <div className="min-w-0">
           <h2 className="truncate text-sm font-semibold text-ink">{initial.title}</h2>
           <p className="text-[11px] text-ink-muted">
@@ -1002,14 +1029,26 @@ export function ChatRoom({
                         </button>
                       ) : null}
                       {isMine ? (
-                        <button
-                          type="button"
-                          aria-label="Delete message"
-                          onClick={() => handleDelete(msg.id)}
-                          className="rounded p-1 text-ink-muted hover:bg-surface-muted hover:text-destructive"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                        </button>
+                        msg.kind === "voice" || msg.attachments.some((a) => a.kind === "audio") ? (
+                          <HoldToDeleteButton
+                            deleting={deletingIds.has(msg.id)}
+                            onConfirmDelete={() => handleDelete(msg.id)}
+                          />
+                        ) : (
+                          <button
+                            type="button"
+                            aria-label="Delete message"
+                            disabled={deletingIds.has(msg.id)}
+                            onClick={() => void handleDelete(msg.id)}
+                            className="rounded p-1 text-ink-muted hover:bg-surface-muted hover:text-destructive disabled:opacity-50"
+                          >
+                            {deletingIds.has(msg.id) ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                            ) : (
+                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            )}
+                          </button>
+                        )
                       ) : null}
                     </div>
                   ) : null}
@@ -1022,7 +1061,7 @@ export function ChatRoom({
       </div>
 
       {showJumpLatest || unreadWhileScrolledUp > 0 ? (
-        <div className="flex justify-center border-t border-border/60 bg-surface-muted/40 py-1.5">
+        <div className="flex shrink-0 justify-center border-t border-border/60 bg-surface-muted/40 py-1.5">
           <Button
             size="sm"
             variant={unreadWhileScrolledUp > 0 ? "primary" : "ghost"}
@@ -1041,7 +1080,7 @@ export function ChatRoom({
       {chatError ? (
         <div
           role="alert"
-          className="flex items-center justify-between gap-2 bg-destructive-soft px-3 py-1.5 text-xs text-destructive"
+          className="flex shrink-0 items-center justify-between gap-2 bg-destructive-soft px-3 py-1.5 text-xs text-destructive"
         >
           <span>{chatError}</span>
           <button type="button" onClick={() => setChatError(null)} aria-label="Dismiss error">
@@ -1052,7 +1091,7 @@ export function ChatRoom({
 
       {/* Voice recorder bar (lazy loaded) */}
       {showVoice ? (
-        <div className="border-t border-border p-2">
+        <div className="shrink-0 border-t border-border p-2">
           <VoiceRecorder
             onSend={(file, duration) => handleUploadFile(file, { isVoice: true, duration })}
             onCancel={() => setShowVoice(false)}
@@ -1062,14 +1101,14 @@ export function ChatRoom({
 
       {/* Emoji picker popover (lazy loaded) */}
       {showEmojiPicker ? (
-        <div className="border-t border-border bg-surface-muted/30 p-2">
+        <div className="shrink-0 border-t border-border bg-surface-muted/30 p-2">
           <LazyEmojiPicker onSelect={handleInsertEmoji} onClose={() => setShowEmojiPicker(false)} />
         </div>
       ) : null}
 
       {/* Reply / edit context strip */}
       {replyTo || editingMsg ? (
-        <div className="flex items-center justify-between gap-2 border-t border-border bg-surface-muted/50 px-3 py-1.5 text-xs">
+        <div className="flex shrink-0 items-center justify-between gap-2 border-t border-border bg-surface-muted/50 px-3 py-1.5 text-xs">
           <span className="truncate text-ink-muted">
             {editingMsg ? "Editing message" : `Replying to ${replyTo?.senderName}`}
           </span>
@@ -1090,7 +1129,7 @@ export function ChatRoom({
       {/* Composer */}
       <form
         onSubmit={handleSendText}
-        className="flex items-center gap-1.5 border-t border-border p-2.5"
+        className="flex shrink-0 items-center gap-1.5 border-t border-border bg-surface p-2.5"
       >
         <input
           ref={fileInputRef}

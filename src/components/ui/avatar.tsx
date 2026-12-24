@@ -14,7 +14,8 @@ const SIZE_CLASSES = {
 };
 
 export function Avatar({ src, name, size = "md", className }: AvatarProps) {
-  const safeSrc = src && /^https?:\/\//i.test(src) ? src : null;
+  // Allow HTTPS/HTTP remote avatars and local blob: object URLs for immediate upload previews.
+  const safeSrc = src && (/^https?:\/\//i.test(src) || /^blob:/i.test(src)) ? src : null;
 
   return (
     <span

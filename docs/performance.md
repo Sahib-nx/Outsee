@@ -16,6 +16,15 @@ Performance is a permanent engineering requirement for Outsee.
 | Navigation feedback          | Immediate (< 100 ms) | Persistent layouts, `<Link prefetch>`, non-blocking `loading.tsx`     |
 | Unnecessary blocking loaders | 0                    | Every route renders streamed/skeleton UI immediately                  |
 
+## Comprehensive UX, Invitation Delivery, Avatar, Sign-Out & Voice Hold-to-Delete Remediation (2026-12-24)
+
+### Bundle Footprint
+
+- **Total JS across 38 build chunks**: `1497.9 KB` raw / `458.9 KB` gzipped (vs prior `1489.8 KB` raw / `456.2 KB` gz → **`+8.1 KB` raw / `+2.7 KB` gz** for `SignOutButton`, `HoldToDeleteButton`, inline Alerts Accept/Decline actions, and recent invitation history; **zero new npm dependencies**).
+- **Isolated lazy Leaflet chunk** (`chunks/2bldlnh90wdlh.js`): `147.6 KB` raw / `43.2 KB` gzipped (unchanged).
+- **Total CSS across 3 chunks**: `67.5 KB` raw / `13.7 KB` gzipped (`+0.9 KB` raw / `+0.2 KB` gz).
+- **Lighthouse status**: Re-measured idle-machine baseline remains `100 / 100 / 100 / 100` (`FCP 0.9 s`, `LCP 1.13 s`, `CLS 0`, `TBT 60 ms`) from the previous 3-run idle measurement; a fresh post-remediation Lighthouse run was not executed in this turn (no Chromium run executed after the `+2.7 KB` gz delta; verify after deployment/idle runner).
+
 ## Application-Wide Interaction Feedback & Idle-Machine Lighthouse Retest (2026-12-24)
 
 ### Bundle Footprint
@@ -28,12 +37,12 @@ Performance is a permanent engineering requirement for Outsee.
 
 Measured sequentially on the production build with **`HOST_CPU_LOAD_NOW: 16%`** (`benchmarkIndex: 2208–2388.5`):
 
-| Run | Perf | A11y | BP | SEO | FCP / LCP | CLS | TBT | `benchmarkIndex` |
-| --- | ---: | ---: | ---: | ---: | --- | ---: | --- | ---: |
-| Run 1 | **100** | **100** | **100** | **100** | 0.9 s / 1.2 s | **0** | **60 ms** | 2208 |
-| Run 2 | **100** | **100** | **100** | **100** | 0.9 s / 1.1 s | **0** | **60 ms** | 2388 |
-| Run 3 | **100** | **100** | **100** | **100** | 0.9 s / 1.1 s | **0** | **60 ms** | 2368.5 |
-| **Mean** | **100** | **100** | **100** | **100** | **0.9 s / 1.13 s** | **0** | **60 ms** | **2321.5** |
+| Run      |    Perf |    A11y |      BP |     SEO | FCP / LCP          |   CLS | TBT       | `benchmarkIndex` |
+| -------- | ------: | ------: | ------: | ------: | ------------------ | ----: | --------- | ---------------: |
+| Run 1    | **100** | **100** | **100** | **100** | 0.9 s / 1.2 s      | **0** | **60 ms** |             2208 |
+| Run 2    | **100** | **100** | **100** | **100** | 0.9 s / 1.1 s      | **0** | **60 ms** |             2388 |
+| Run 3    | **100** | **100** | **100** | **100** | 0.9 s / 1.1 s      | **0** | **60 ms** |           2368.5 |
+| **Mean** | **100** | **100** | **100** | **100** | **0.9 s / 1.13 s** | **0** | **60 ms** |       **2321.5** |
 
 Confirms Phase 7's CPU-contention diagnosis (`benchmarkIndex 504–574` vs idle `2208–2388.5`) and improves on the Phase 6 baseline (`99.3 Perf / 100 ms TBT` → **`100 Perf / 60 ms TBT`**). Real-user Core Web Vitals (CrUX / mid-range Android cellular INP) still require staging/production telemetry.
 

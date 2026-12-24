@@ -3,6 +3,8 @@ import {
   planMessageNotifications,
 } from "@/features/notifications/mention-parser";
 import { sendWebPushToUsers } from "@/features/notifications/web-push";
+import { sendGroupInvitationEmail } from "@/lib/email";
+import { getAppUrl } from "@/lib/env";
 import { getServerAdminClient } from "@/lib/supabase/admin";
 
 /**
@@ -132,59 +134,106 @@ export async function dispatchMessageNotifications(params: {
   return { created: rows.length };
 }
 
+async function findAuthUserIdByEmail(
+  admin: NonNullable<ReturnType<typeof getServerAdminClient>>,
+  normalizedEmail: string,
+): Promise<string | null> {
+  const perPage = 200;
+  for (let page = 1; page <= 20; page += 1) {
+    const { data, error } = await admin.auth.admin.listUsers({ page, perPage });
+    if (error || !data?.users || data.users.length === 0) break;
+    const match = data.users.find((u) => u.email?.toLowerCase() === normalizedEmail);
+    if (match) return match.id;
+    if (data.users.length < perPage) break;
+  }
+  return null;
+}
+
 /**
- * Notify a registered user when they receive a new group invitation.
- * Respects invites_enabled preference and deduplicates by invitation ID.
+ * Notify a registered user when they receive a new group invitation (in-app + optional Web Push).
+ * When the email does not belong to an existing Outsee account, dispatches a real invitation email
+ * via the configured server-side email provider (Resend) without leaking account existence to callers.
  */
 export async function dispatchGroupInviteNotification(params: {
   groupId: string;
   invitedEmail: string;
   inviterId: string;
-}): Promise<{ created: number }> {
+  note?: string | null;
+}): Promise<{
+  created: number;
+  channel: "in_app" | "email" | "email_not_configured" | "skipped";
+  emailSent: boolean;
+  emailError?: string;
+}> {
   const admin = getServerAdminClient();
-  if (!admin) return { created: 0 };
+  if (!admin) return { created: 0, channel: "skipped", emailSent: false };
 
   const normalizedEmail = params.invitedEmail.trim().toLowerCase();
-  const [{ data: group }, { data: inviter }, { data: invRows }] = await Promise.all([
+  const [{ data: group }, { data: inviter }, targetUserId] = await Promise.all([
     admin.from("groups").select("name").eq("id", params.groupId).maybeSingle(),
     admin.from("profiles").select("display_name").eq("id", params.inviterId).maybeSingle(),
-    admin
-      .from("group_invitations")
-      .select("id, invited_user_id")
-      .eq("group_id", params.groupId)
-      .eq("status", "pending")
-      .order("created_at", { ascending: false })
-      .limit(10),
+    findAuthUserIdByEmail(admin, normalizedEmail),
   ]);
 
-  if (!group || !invRows || invRows.length === 0) return { created: 0 };
+  if (!group) return { created: 0, channel: "skipped", emailSent: false };
+  const inviterName = inviter?.display_name ?? "A group admin";
 
-  // Find the matching invitation without leaking email existence to client callers
-  const { data: userMatch } = await admin.auth.admin.listUsers({ page: 1, perPage: 200 });
-  const targetUser = userMatch?.users.find((u) => u.email?.toLowerCase() === normalizedEmail);
-  if (!targetUser || targetUser.id === params.inviterId) return { created: 0 };
+  // Non-member path: send a real invitation email via configured server-side provider (Resend).
+  if (!targetUserId) {
+    const inviteUrl = `${getAppUrl()}/auth/sign-up?next=${encodeURIComponent("/groups")}`;
+    const emailRes = await sendGroupInvitationEmail({
+      to: normalizedEmail,
+      groupName: group.name,
+      inviterName,
+      inviteUrl,
+      note: params.note,
+    });
+    if (emailRes.ok) {
+      return { created: 0, channel: "email", emailSent: true };
+    }
+    return {
+      created: 0,
+      channel: emailRes.reason === "not_configured" ? "email_not_configured" : "skipped",
+      emailSent: false,
+      emailError: emailRes.error,
+    };
+  }
 
-  const invitation = invRows.find((i) => i.invited_user_id === targetUser.id);
-  if (!invitation) return { created: 0 };
+  if (targetUserId === params.inviterId) {
+    return { created: 0, channel: "skipped", emailSent: false };
+  }
+
+  const { data: invitation } = await admin
+    .from("group_invitations")
+    .select("id")
+    .eq("group_id", params.groupId)
+    .eq("invited_user_id", targetUserId)
+    .eq("status", "pending")
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (!invitation) return { created: 0, channel: "skipped", emailSent: false };
 
   const { data: pref } = await admin
     .from("notification_preferences")
     .select("invites_enabled")
-    .eq("user_id", targetUser.id)
+    .eq("user_id", targetUserId)
     .maybeSingle();
 
-  if (pref && !pref.invites_enabled) return { created: 0 };
+  if (pref && !pref.invites_enabled) {
+    return { created: 0, channel: "skipped", emailSent: false };
+  }
 
-  const inviterName = inviter?.display_name ?? "A group admin";
-  const dedupeKey = `invite:${invitation.id}:${targetUser.id}`;
+  const dedupeKey = `invite:${invitation.id}:${targetUserId}`;
 
   const { error } = await admin.from("notifications").upsert(
     {
-      user_id: targetUser.id,
+      user_id: targetUserId,
       type: "group_invite",
-      title: `Invited to ${group.name}`,
-      body: `${inviterName} invited you to join.`,
-      href: "/groups",
+      title: `${inviterName} invited you to join ${group.name}`,
+      body: params.note?.trim() || "Accept or decline right here in Alerts.",
+      href: "/notifications",
       actor_id: params.inviterId,
       entity_id: invitation.id,
       dedupe_key: dedupeKey,
@@ -192,13 +241,14 @@ export async function dispatchGroupInviteNotification(params: {
     { onConflict: "dedupe_key", ignoreDuplicates: true },
   );
 
-  if (error) return { created: 0 };
+  if (error) return { created: 0, channel: "skipped", emailSent: false };
 
-  await sendWebPushToUsers([targetUser.id], {
+  // Privacy-preserving Web Push runs independently (failure never affects in-app invitation)
+  await sendWebPushToUsers([targetUserId], {
     title: "Outsee · Group invitation",
-    body: `You have a new invitation to ${group.name}.`,
-    href: "/groups",
-  });
+    body: `${inviterName} invited you to join ${group.name}.`,
+    href: "/notifications",
+  }).catch(() => undefined);
 
-  return { created: 1 };
+  return { created: 1, channel: "in_app", emailSent: false };
 }

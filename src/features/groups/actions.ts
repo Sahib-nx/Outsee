@@ -180,6 +180,7 @@ export async function inviteMemberAction(
         groupId: parsed.data.groupId,
         invitedEmail: parsed.data.email,
         inviterId: user.id,
+        note: parsed.data.message,
       }).catch(() => undefined);
     });
   }
@@ -220,6 +221,15 @@ export async function respondToInvitationAction(
     };
   }
 
+  // Mark any matching group_invite notification as read once the recipient responds
+  await supabase
+    .from("notifications")
+    .update({ is_read: true, read_at: new Date().toISOString() })
+    .eq("user_id", user.id)
+    .eq("type", "group_invite")
+    .eq("entity_id", parsed.data.invitationId);
+
+  revalidatePath("/notifications");
   revalidatePath("/groups");
   revalidatePath("/dashboard");
   if (accept && data.group_id) {

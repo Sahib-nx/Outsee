@@ -201,6 +201,41 @@ export default async function GroupDetailPage({
                     </ul>
                   </div>
                 ) : null}
+
+                {group.recentInvites.length > 0 ? (
+                  <div className="space-y-2 border-t border-border pt-3">
+                    <h3 className="text-xs font-semibold text-ink-muted">Recent history</h3>
+                    <ul className="space-y-2">
+                      {group.recentInvites.map((invite) => (
+                        <li
+                          key={invite.id}
+                          className="flex items-center justify-between gap-2 rounded-lg border border-border/70 px-3 py-2 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <p className="truncate font-medium text-ink">
+                              {invite.invitedUserName}
+                            </p>
+                            <p className="text-ink-muted">
+                              {invite.role} · {formatDate(invite.createdAt)}
+                            </p>
+                          </div>
+                          <Badge
+                            variant={
+                              invite.status === "accepted"
+                                ? "accent"
+                                : invite.status === "rejected" || invite.status === "revoked"
+                                  ? "warm"
+                                  : "outline"
+                            }
+                            className="shrink-0 capitalize"
+                          >
+                            {invite.status === "rejected" ? "declined" : invite.status}
+                          </Badge>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
               </CardContent>
             </Card>
           ) : null}

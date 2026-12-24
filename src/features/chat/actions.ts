@@ -394,25 +394,78 @@ export async function editMessageAction(input: {
 export async function deleteMessageAction(
   messageId: string,
   conversationId: string,
-): Promise<ActionResult> {
+): Promise<ActionResult<{ deletedStorageObjects: number }>> {
   const user = await getCurrentUser();
   if (!user || !isValidUuid(messageId) || !isValidUuid(conversationId)) {
     return { ok: false, error: "Invalid request." };
   }
 
   const supabase = await createClient();
+
+  // Verify caller owns the message before removing any Storage object or DB metadata.
+  const { data: ownedMsg, error: checkError } = await supabase
+    .from("messages")
+    .select("id, sender_id, kind, deleted_at")
+    .eq("id", messageId)
+    .eq("conversation_id", conversationId)
+    .maybeSingle();
+
+  if (checkError || !ownedMsg || ownedMsg.sender_id !== user.id) {
+    return { ok: false, error: "You can only delete your own messages." };
+  }
+
+  // Idempotent if already deleted
+  if (ownedMsg.deleted_at) {
+    return { ok: true, data: { deletedStorageObjects: 0 } };
+  }
+
+  // Collect attached storage objects strictly for this message
+  const { data: attachments } = await supabase
+    .from("message_attachments")
+    .select("id, storage_path")
+    .eq("message_id", messageId)
+    .eq("conversation_id", conversationId);
+
+  const storagePaths = (attachments ?? []).map((a) => a.storage_path).filter(Boolean);
+  let deletedStorageObjects = 0;
+
+  if (storagePaths.length > 0) {
+    // Delete actual Storage objects FIRST so previously minted signed URLs immediately stop working
+    const { error: storageErr } = await supabase.storage.from("chat-media").remove(storagePaths);
+    const alreadyGone = storageErr && /not\s*found|no such object/i.test(storageErr.message ?? "");
+
+    if (storageErr && !alreadyGone) {
+      return {
+        ok: false,
+        error: toSafeErrorMessage(
+          storageErr,
+          "Could not delete the audio/media file. Please retry.",
+        ),
+      };
+    }
+    deletedStorageObjects = storagePaths.length;
+
+    // Remove attachment metadata rows once storage objects are deleted
+    await supabase
+      .from("message_attachments")
+      .delete()
+      .eq("message_id", messageId)
+      .eq("conversation_id", conversationId);
+  }
+
   const { data, error } = await supabase
     .from("messages")
     .update({ body: null, deleted_at: new Date().toISOString() })
     .eq("id", messageId)
     .eq("conversation_id", conversationId)
+    .eq("sender_id", user.id)
     .select("id")
     .maybeSingle();
 
   if (error || !data) {
     return { ok: false, error: "You can only delete your own messages." };
   }
-  return { ok: true, data: undefined };
+  return { ok: true, data: { deletedStorageObjects } };
 }
 
 export async function toggleReactionAction(input: {

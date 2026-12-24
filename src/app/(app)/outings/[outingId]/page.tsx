@@ -11,6 +11,7 @@ import { ChatRoom } from "@/features/chat/components/chat-room";
 import { getConversationBundle } from "@/features/chat/queries";
 import { formatMinorCurrency } from "@/features/expenses/calculations";
 import { ExpensesPanel } from "@/features/expenses/components/expenses-panel";
+import { MobileMoneyPanel } from "@/features/expenses/components/mobile-money-panel";
 import { getOutingExpensesData } from "@/features/expenses/queries";
 import { MapTravelPanel } from "@/features/intelligence/components/map-travel-panel";
 import { WeatherInsightsPanel } from "@/features/intelligence/components/weather-insights-panel";
@@ -408,13 +409,26 @@ export default async function OutingDetailPage({
         ) : null}
 
         {activeTab === "expenses" && expensesData ? (
-          <ExpensesPanel
-            outingId={outing.id}
-            data={expensesData}
-            members={members}
-            currentUserId={user.id}
-            isAdmin={admin}
-          />
+          <>
+            <div className="md:hidden">
+              <MobileMoneyPanel
+                outingId={outing.id}
+                data={expensesData}
+                members={members}
+                currentUserId={user.id}
+                isAdmin={admin}
+              />
+            </div>
+            <div className="hidden md:block">
+              <ExpensesPanel
+                outingId={outing.id}
+                data={expensesData}
+                members={members}
+                currentUserId={user.id}
+                isAdmin={admin}
+              />
+            </div>
+          </>
         ) : null}
 
         {activeTab === "chat" ? (

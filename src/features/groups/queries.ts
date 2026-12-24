@@ -54,6 +54,14 @@ export interface GroupDetail {
     expiresAt: string;
     createdAt: string;
   }[];
+  recentInvites: {
+    id: string;
+    role: GroupRole;
+    status: InvitationStatus;
+    invitedUserName: string;
+    expiresAt: string;
+    createdAt: string;
+  }[];
 }
 
 export async function getUserGroups(limit = 30): Promise<UserGroupSummary[]> {
@@ -203,6 +211,7 @@ export async function getGroupDetail(groupId: string): Promise<GroupDetail | nul
   }
 
   let pendingInvites: GroupDetail["pendingInvites"] = [];
+  let recentInvites: GroupDetail["recentInvites"] = [];
   if (myMembership.role === "owner" || myMembership.role === "admin") {
     const { data: invites } = await supabase
       .from("group_invitations")
@@ -210,23 +219,29 @@ export async function getGroupDetail(groupId: string): Promise<GroupDetail | nul
         "id, role, status, expires_at, created_at, invitee:profiles!group_invitations_invited_user_id_fkey(display_name)",
       )
       .eq("group_id", groupId)
-      .eq("status", "pending")
-      .gt("expires_at", new Date().toISOString())
       .order("created_at", { ascending: false })
-      .limit(20);
+      .limit(30);
 
     if (invites) {
-      pendingInvites = invites.map((inv) => {
+      const nowMs = Date.now();
+      const mapped = invites.map((inv) => {
         const invitee = inv.invitee as unknown as { display_name: string } | null;
+        const rawStatus = inv.status;
+        const effectiveStatus: InvitationStatus =
+          rawStatus === "pending" && new Date(inv.expires_at).getTime() <= nowMs
+            ? "expired"
+            : rawStatus;
         return {
           id: inv.id,
           role: inv.role,
-          status: inv.status,
+          status: effectiveStatus,
           invitedUserName: invitee?.display_name ?? "Invited user",
           expiresAt: inv.expires_at,
           createdAt: inv.created_at,
         };
       });
+      pendingInvites = mapped.filter((inv) => inv.status === "pending");
+      recentInvites = mapped.filter((inv) => inv.status !== "pending").slice(0, 10);
     }
   }
 
@@ -241,5 +256,6 @@ export async function getGroupDetail(groupId: string): Promise<GroupDetail | nul
     myRole: myMembership.role,
     members,
     pendingInvites,
+    recentInvites,
   };
 }
